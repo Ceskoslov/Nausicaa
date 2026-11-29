@@ -136,3 +136,23 @@ implementation immediately, including the fixed held-out slice sum. The
 scripted core-only runs verify 2/3 and report one false completion. The task runs
 verify 3/3 with zero false completions. These figures measure the scripted
 acceptance loop.
+
+To score retained evidence with Teto, export both modes from the same trusted
+producer directory:
+
+```sh
+python3 crates/eval/scripts/export_rust_behavior.py \
+  --evidence /tmp/nausicaa-behavior-v1 --output /tmp/nausicaa-behavior-export \
+  --artifact-id "$(git rev-parse HEAD)"
+teto score agent-run --input /tmp/nausicaa-behavior-export/task.json \
+  --output /tmp/nausicaa-behavior-task-score.json
+```
+
+Run from the matching fixture checkout and supply the producer revision. The
+exporter reads the existing v1 summary and retained attempts, including runs
+from before the exporter existed. It records digests of the fixture, assertion
+source, candidate source and verification records in `verification-report.json`.
+Teto's Agent Run artifacts bind each case to the fixture and assertion source.
+The exporter accepts a failed assertion as a behavior result. Compile errors,
+execution timeouts, unexpected exits and missing evidence stop export. The
+CI score reports are for inspection.

@@ -137,3 +137,53 @@ jobs:
         with:
           name: ohmu-evidence
           path: ${{ runner.temp }}/ohmu-evidence/
+
+  rust-behavior:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: Ceskoslov/Teto
+          ref: 38a1256c6b8edbb2f6e2ce2692d6e72d73f41a33
+          path: teto
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          version: "0.10.10"
+      - name: Prepare locked dependencies
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo +stable fetch --locked
+          uv sync --directory teto --locked --python 3.13.12
+      - name: Score fixed Rust behavior evidence
+        env:
+          EVIDENCE_DIR: ${{ runner.temp }}/rust-behavior-evidence
+          RUSTUP_TOOLCHAIN: stable
+        run: |
+          mkdir "$EVIDENCE_DIR"
+          {
+            printf 'nausicaa %s\n' "$(git rev-parse HEAD)"
+            printf 'teto %s\n' "$(git -C teto rev-parse HEAD)"
+            rustc --version
+            teto/.venv/bin/python --version
+          } > "$EVIDENCE_DIR/versions.txt"
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s crates/eval/scripts
+          cargo run -p agent-harness-eval --locked --offline -- \
+            --behavior --output "$EVIDENCE_DIR/behavior"
+          python3 crates/eval/scripts/export_rust_behavior.py \
+            --evidence "$EVIDENCE_DIR/behavior" --output "$EVIDENCE_DIR/export" \
+            --artifact-id "$(git rev-parse HEAD)"
+          for mode in core_only task; do
+            teto/.venv/bin/teto score agent-run --input "$EVIDENCE_DIR/export/$mode.json" \
+              --output "$EVIDENCE_DIR/$mode-score.json"
+          done
+      - name: Archive verification and scores
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: rust-behavior-evidence
+          path: ${{ runner.temp }}/rust-behavior-evidence/

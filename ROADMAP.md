@@ -18,7 +18,7 @@ needs to outlive its host.
 | Task acceptance, ledger, and evaluation | The optional task journal accepts exact retained artifacts. The ledger fences worker results using the live owner, attempt, and expiry. The evaluation crate runs scripted exact-content and Rust behavioral fixtures and retains evidence. | The trusted host captures artifacts and receipts. The task journal and ledger have separate ownership and failure semantics. A normal turn, an accepted task, and a delivered background result are distinct. |
 | Provider, context, and memory | The optional provider supports curl and native async Chat Completions with SSE, request accounting, and opt-in cumulative budgets and bounded model retries. Context can pin task criteria and archive long output. Memory provides advisory lexical recall. | Hosts supply the trusted model token counter. Durable continuation of budgeted work remains open. Ohmu owns its own source retrieval and citations. |
 | Process execution and editing | Bounded workspace reads, exact prepared patches, and cancellation for built-in process runners. Bubblewrap provides opt-in Linux sandboxing. | The process backend has no durable supervisor. Unknown effects require reconciliation. Sandbox containment needs its own validation. |
-| App server, TUI, and CI | JSON-RPC exposes events and recovery. Turn status and cancellation handles live in memory. The TUI starts a fresh thread on startup. Linux CI checks the core and optional crates, including Rust 1.85 support. | Clients lack a restart-facing status contract. Preserve the Linux minimum-toolchain and no-default-feature checks when adding integration jobs. |
+| App server, TUI, and CI | JSON-RPC exposes events, journal status, recovery, and opt-in continuation. Cancellation handles live in memory. The TUI starts a fresh thread on startup. Linux CI checks the core and optional crates, including Rust 1.85 support. | TUI reconnect remains a client change. Preserve the Linux minimum-toolchain and no-default-feature checks when adding integration jobs. |
 
 See the [architecture](ARCHITECTURE.md), [current limitations](README.md#current-limitations),
 and [evaluation guide](crates/eval/README.md) for implementation details and
@@ -115,8 +115,9 @@ proceed without D or E. Checked items have local acceptance evidence.
   snapshots, receipt persistence before the next model request, and recovery
   by operation ID after interrupted publication. The candidate job records both
   revisions and the toolchain.
-- Before a separate release pin update, reopen a journal written by the
-  supported Git revision with the candidate reader. Ohmu uses Rust 1.98.
+- [x] Reopened three Ohmu journals written with the supported Git pin
+  `a2ab5b3` using the candidate reader, with terminal status and byte-for-byte
+  preservation. A release pin update is separate. Ohmu uses Rust 1.98.
   Nausicaa's minimum remains Rust 1.85.
 
 ### C. Gate knowledge artifacts from the real producer
@@ -173,7 +174,7 @@ diagnostics. Timing and generated IDs vary between runs.
 
 ### F. Expand evaluation with independent evidence
 
-- [ ] Add an explicit Teto reader or trusted exporter for `rust-behavior-v1`
+- [x] Add an explicit Teto reader or trusted exporter for `rust-behavior-v1`
   before putting that suite in a release gate. Preserve fixture and verifier
   revisions. Keep compile or run infrastructure errors distinct from a failed
   behavior assertion. Retain the fixed Rust fixture contract for existing runs.
@@ -183,9 +184,13 @@ diagnostics. Timing and generated IDs vary between runs.
   For Ohmu, add human labels for answer support and contradictions before
   calibrating a semantic scorer. Keep live runs opt-in and budgeted.
 - [ ] Reuse Teto's offline score and gate commands before adding a transport.
-  Consider Teto's planned evaluation service when an identified client needs
+  Consider Teto v0.4.0's evaluation service when an identified client needs
   asynchronous submission and retrieval with idempotency and artifact access
   control.
+
+The [trusted behavior exporter](crates/eval/README.md#scripted-rust-behavior-checks)
+feeds diagnostic Teto scores in CI. It reads the original verifier artifacts
+and keeps the behavior suite outside the release gate.
 
 ## Work gated by demonstrated need
 

@@ -220,6 +220,13 @@ and original annotations to score expected-source coverage and abstention.
 The CI assertions require the complete case set and retain journals,
 acceptance reports and diagnostics when any command fails.
 
+The optional evaluation host exports the fixed Rust behavior suite from
+trusted v1 summary and per-attempt verification files to Teto Agent Run v1.
+Case identity binds both the fixture and the Rust assertion source. The
+exporter preserves compile and execution errors in its verification report
+and withholds Agent Run evidence when those errors occur. Existing verifier
+artifacts retain their v1 format, and the runtime has no Teto dependency.
+
 ## Extension direction
 
 Keep task acceptance, context strategies, provider profiles, artifact storage,
