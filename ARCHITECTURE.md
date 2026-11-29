@@ -212,6 +212,14 @@ resume worker serialize through the existing guard. The status snapshot scans
 the thread events and requires no journal migration or persisted index.
 The TUI starts a new thread on startup.
 
+The [Ohmu evidence compatibility job](.github/workflows/teto.yml) tests a
+cross-repository artifact boundary with synthetic inputs and a loopback model.
+Ohmu runs its normal CLI and evidence exporter and records host acceptance and
+quote identity against a frozen snapshot. Teto reads the versioned artifact
+and original annotations to score expected-source coverage and abstention.
+The CI assertions require the complete case set and retain journals,
+acceptance reports and diagnostics when any command fails.
+
 ## Extension direction
 
 Keep task acceptance, context strategies, provider profiles, artifact storage,

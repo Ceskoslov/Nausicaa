@@ -88,7 +88,7 @@ proceed without D or E. Checked items have local acceptance evidence.
 | --- | --- | --- |
 | A. Test the runtime producer against its evaluator | Nausicaa `.github/workflows/` and `crates/eval/` | None |
 | B. Test the wiki consumer against candidate revisions | Ohmu `scripts/check_local_host.py`, `crates/ohmu-nausicaa/`, CI and compatibility docs | None |
-| C. Gate knowledge artifacts from the real producer | Ohmu `scripts/evaluate.py` and workflow fixtures, Teto scoring tests and CI | A and B |
+| C. Gate knowledge artifacts from the real producer | Nausicaa integration CI, Ohmu `scripts/evaluate.py`, Teto score reports | A and B |
 | D. Surface durable local status and explicit continuation | Nausicaa `crates/app-server/`, with read-only TUI status as a later client change | A |
 | E. Reconcile one independently durable operation | Owning execution backend, with a small optional Nausicaa adapter if needed | D and a named host use case |
 | F. Expand evaluation with independent behavioral and semantic evidence | Nausicaa `crates/eval/`, Ohmu held-out annotations, and Teto scorers and policies | B and C |
@@ -121,19 +121,24 @@ proceed without D or E. Checked items have local acceptance evidence.
 
 ### C. Gate knowledge artifacts from the real producer
 
-- [ ] Produce a deterministic Ohmu `evaluation.json` from a fresh fixture wiki
+- [x] Produce an Ohmu `evaluation.json` with deterministic scripted cases from a fresh fixture wiki
   and a local scripted model. Keep the original annotations, snapshot identity,
   journals, and acceptance reports. Score those artifacts in Teto using a
   pinned revision and retain reports on failure.
-- [ ] Check an exact citation, a forged or stale locator, and an accepted
+- [x] Check an exact citation, a forged or stale locator, and an accepted
   abstention without quotes. Verify that Teto rejects changed annotations and
   incomplete case sets, leaves unavailable metrics unscored, and holds the
   offline check when the producer aborts or evidence cannot be read. Use CI
   assertions over the score report for this check. Teto's standalone
   `gate` command currently expects Suite Run evidence.
-- [ ] Keep expected-source coverage, quote identity, and abstention visible
+- [x] Keep expected-source coverage, quote identity, and abstention visible
   separately. Leave semantic support and contradictions out of release decisions
   until independent labels exist.
+
+The [offline evidence job](.github/workflows/teto.yml) runs the pinned Ohmu
+producer and Teto scorer. It retains the source fixture, snapshot ID, original
+annotations, journals, acceptance reports, scores, and negative-case
+diagnostics. Timing and generated IDs vary between runs.
 
 ### D. Surface durable local status and explicit continuation
 
