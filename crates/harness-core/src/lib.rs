@@ -46,7 +46,9 @@ pub use protocol::{
 };
 pub use recovery::{RecoveryReport, recover_thread};
 pub use retry::{ModelRetryPolicy, RetryTimer};
-pub use runtime::{AgentRuntime, RuntimeConfig, RuntimeError, TurnOutcome};
+pub use runtime::{
+    AgentRuntime, JournalTurnState, JournalTurnStatus, RuntimeConfig, RuntimeError, TurnOutcome,
+};
 pub use store::{EventStore, JsonlEventStore, MemoryEventStore, StoreError};
 pub use tool::{
     RegistryError, Tool, ToolDefinition, ToolError, ToolExecutionContext, ToolOutput, ToolRegistry,

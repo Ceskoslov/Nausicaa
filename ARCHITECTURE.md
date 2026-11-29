@@ -202,9 +202,15 @@ runtime supports opt-in retries of eligible model errors. The optional provider
 request and cumulative task budgets account for the final body using a
 host-supplied model-specific counter.
 
-The app server stores turn-control/status entries in memory; durable events do not
-automatically reconstruct that table. The TUI starts a new thread on startup and
-does not yet expose a resume workflow.
+The app server retains process-local cancellation and worker outcomes. With
+both thread and turn IDs, its status method reads the journal and the core's
+shared local ownership guard. Terminal events take precedence over ownership.
+For an interrupted turn, status uses the same v1 model-boundary validation
+as explicit continuation. Both pending execution without a live owner and
+durable unknown receipts remain visible in the response. Recovery and the
+resume worker serialize through the existing guard. The status snapshot scans
+the thread events and requires no journal migration or persisted index.
+The TUI starts a new thread on startup.
 
 ## Extension direction
 

@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, btree_map::Entry};
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -45,31 +45,45 @@ pub trait EventStore: Send + Sync {
 
 /// In-process ownership shared by runtimes that use the same store instance.
 #[derive(Debug, Default)]
-pub struct ThreadGuards(Mutex<BTreeSet<ThreadId>>);
+pub struct ThreadGuards(Mutex<BTreeMap<ThreadId, Option<TurnId>>>);
 
 impl ThreadGuards {
     pub(crate) fn try_acquire(
         &self,
         thread_id: &ThreadId,
     ) -> Result<Option<ActiveThread<'_>>, StoreError> {
-        if !self
-            .0
-            .lock()
-            .map_err(|_| StoreError::Poisoned)?
-            .insert(thread_id.clone())
-        {
+        let mut active = self.0.lock().map_err(|_| StoreError::Poisoned)?;
+        let Entry::Vacant(entry) = active.entry(thread_id.clone()) else {
             return Ok(None);
-        }
+        };
+        entry.insert(None);
         Ok(Some(ActiveThread {
             guards: self,
             thread_id: thread_id.clone(),
         }))
+    }
+
+    pub(crate) fn snapshot<T>(
+        &self,
+        thread_id: &ThreadId,
+        read: impl FnOnce(Option<&TurnId>) -> T,
+    ) -> Result<T, StoreError> {
+        let active = self.0.lock().map_err(|_| StoreError::Poisoned)?;
+        Ok(read(active.get(thread_id).and_then(Option::as_ref)))
     }
 }
 
 pub(crate) struct ActiveThread<'a> {
     guards: &'a ThreadGuards,
     thread_id: ThreadId,
+}
+
+impl ActiveThread<'_> {
+    pub(crate) fn set_turn(&self, turn_id: TurnId) -> Result<(), StoreError> {
+        let mut active = self.guards.0.lock().map_err(|_| StoreError::Poisoned)?;
+        active.insert(self.thread_id.clone(), Some(turn_id));
+        Ok(())
+    }
 }
 
 impl Drop for ActiveThread<'_> {

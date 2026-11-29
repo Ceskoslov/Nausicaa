@@ -137,17 +137,20 @@ proceed without D or E. Checked items have local acceptance evidence.
 
 ### D. Surface durable local status and explicit continuation
 
-- [ ] Add read-only journal-derived status using thread and turn IDs. Report an
+- [x] Add read-only journal-derived status using thread and turn IDs. Report an
   active turn only with a live owner. After restart, distinguish terminal
   history, eligible model-boundary continuation, and required recovery.
   Keep optional task, ledger, and application verdicts in their owning hosts.
-- [ ] Reconnect after faults at model request, approval, execution-start, and
+- [x] Reconnect after faults at model request, approval, execution-start, and
   receipt boundaries. Verify that querying status has no tool effects, known
   boundaries can continue only by explicit request, and an unknown receipt
   blocks continuation. Test a legacy log and concurrent recover/resume requests.
-- [ ] Review status and continuation behavior through the JSON-RPC client before
-  exposing it in the TUI. Evaluate reconnect latency on a long journal against
-  the existing event-read path before choosing pagination or persisted indexes.
+- [x] Verified JSON-RPC reconnect, explicit continuation, and recovery
+  exclusion over the line protocol. A local release-build probe with 50,005
+  events (13.9 MB) reopened in 55 ms. Across 20 requests per method, median
+  status latency was 7.3 ms, cursor event-read latency 6.3 ms, and full event
+  read latency 246 ms. Status uses the existing in-memory event scan, without
+  an index. TUI status is a later client change.
 
 ### E. Reconcile one independently durable operation
 

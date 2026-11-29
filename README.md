@@ -542,7 +542,7 @@ thread and turn IDs. Call resume before starting new work on the thread or
 invoking terminal recovery. A durable model boundary can continue under the
 host's current policy. Interrupted approval, incomplete batches and unknown
 receipts require explicit recovery. Version 1 excludes hooks and process-local
-task budgets. The app server and TUI currently expose their existing workflows.
+task budgets. The app server exposes the same opt-in boundary through JSON-RPC.
 
 ## JSON-RPC app server
 
@@ -554,8 +554,9 @@ task budgets. The app server and TUI currently expose their existing workflows.
 | `thread/start` | `{}` | A newly generated `thread_id`. |
 | `thread/events` | `thread_id`, optional `after_sequence` | Durable event envelopes, filtered to sequences greater than the cursor. |
 | `thread/recover` | `thread_id` | Receipts created and turns failed during recovery. |
-| `turn/start` | `thread_id`, `input` | A control-plane-generated `turn_id`; work continues on a background thread. |
-| `turn/status` | `turn_id` | `running`, `completed`, `failed`, or `cancelled`, plus associated data. |
+| `turn/start` | `thread_id`, `input`, optional `resumable` | A generated `turn_id`. Pass `resumable: true` to write v1 continuation metadata. |
+| `turn/status` | `turn_id`, optional `thread_id` | With both IDs, returns journal and ownership status and `unknown_call_ids`. The turn-ID-only form returns the legacy process-local worker state. |
+| `turn/resume` | `thread_id`, `turn_id` | Schedules explicit continuation of an eligible turn. The worker rechecks eligibility under the same thread guard used by recovery. |
 | `turn/cancel` | `turn_id` | Confirms that cooperative cancellation was requested. |
 
 Example request:
@@ -570,7 +571,16 @@ Example response shape:
 {"jsonrpc":"2.0","id":1,"result":{"thread_id":"thread-generated-id"}}
 ```
 
-After `turn/start`, clients can poll `turn/status` and incrementally read durable events with `thread/events`. Turn status is held in the app-server process, while the event history is held by the runtime's configured event store.
+After reconnecting to the same event store, query `turn/status` with both IDs.
+The response reports `running` while the core owns that journaled turn,
+`completed`, `failed`, or `cancelled` for terminal events, and `resumable` or
+`recovery_required` for interrupted turns. A turn becomes visible when its
+start event is durable. `unknown_call_ids` includes interrupted executions
+without receipts and recorded unknown receipts, including after recovery.
+Querying status only reads the journal. Clients can fetch details with
+`thread/events` and explicitly call `turn/resume` or `thread/recover`. The
+turn-ID-only status also exposes worker failures before the initial journal
+write, including a continuation rejected after scheduling.
 
 The server uses standard JSON-RPC codes for parse errors, invalid requests, unknown methods, invalid parameters, and internal runtime errors.
 

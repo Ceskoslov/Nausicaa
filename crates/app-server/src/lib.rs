@@ -3,11 +3,14 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::io::{BufRead, Write};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::thread;
 
-use agent_harness_core::{AgentRuntime, CancellationToken, RuntimeError, ThreadId, TurnId};
+use agent_harness_core::{
+    AgentRuntime, CancellationToken, JournalTurnState, RuntimeError, ThreadId, TurnId,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
@@ -26,6 +29,11 @@ struct TurnControl {
     thread_id: ThreadId,
     cancellation: CancellationToken,
     state: TurnRunState,
+}
+
+enum TurnRequest {
+    Start { input: String, resumable: bool },
+    Resume,
 }
 
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
@@ -164,8 +172,23 @@ impl AppServer {
                 serde_json::to_value(report).map_err(|error| RpcError::internal(error.to_string()))
             }
             "turn/start" => self.start_turn(params),
+            "turn/resume" => self.resume_turn(params),
             "turn/status" => {
                 let turn_id = turn_param(params)?;
+                if params.get("thread_id").is_some() {
+                    let thread_id = thread_param(params)?;
+                    let status = self
+                        .runtime
+                        .turn_status(&thread_id, &turn_id)
+                        .map_err(runtime_error)?
+                        .ok_or_else(|| RpcError::invalid_params("turn does not exist"))?;
+                    return Ok(json!({
+                        "thread_id": thread_id,
+                        "turn_id": turn_id,
+                        "state": status.state,
+                        "unknown_call_ids": status.unknown_call_ids,
+                    }));
+                }
                 let turns = self
                     .turns
                     .lock()
@@ -209,44 +232,124 @@ impl AppServer {
             .and_then(Value::as_str)
             .ok_or_else(|| RpcError::invalid_params("input must be a string"))?
             .to_owned();
-        let turn_id = TurnId::new();
+        let resumable = match params.get("resumable") {
+            None => false,
+            Some(value) => value
+                .as_bool()
+                .ok_or_else(|| RpcError::invalid_params("resumable must be a boolean"))?,
+        };
+        self.spawn_turn(
+            thread_id,
+            TurnId::new(),
+            TurnRequest::Start { input, resumable },
+        )
+    }
+
+    fn resume_turn(&self, params: &Value) -> Result<Value, RpcError> {
+        let thread_id = thread_param(params)?;
+        let turn_id = turn_param(params)?;
+        let status = self
+            .runtime
+            .turn_status(&thread_id, &turn_id)
+            .map_err(runtime_error)?
+            .ok_or_else(|| RpcError::invalid_params("turn does not exist"))?;
+        match status.state {
+            JournalTurnState::Resumable { .. } => {
+                self.spawn_turn(thread_id, turn_id, TurnRequest::Resume)
+            }
+            JournalTurnState::RecoveryRequired { reason } => Err(RpcError::invalid_params(reason)),
+            _ => Err(RpcError::invalid_params(
+                "turn is already active or terminal",
+            )),
+        }
+    }
+
+    fn spawn_turn(
+        &self,
+        thread_id: ThreadId,
+        turn_id: TurnId,
+        request: TurnRequest,
+    ) -> Result<Value, RpcError> {
         let cancellation = CancellationToken::new();
-        self.turns
+        let mut controls = self
+            .turns
             .lock()
-            .map_err(|_| RpcError::internal("turn state lock was poisoned"))?
-            .insert(
-                turn_id.clone(),
-                TurnControl {
-                    thread_id: thread_id.clone(),
-                    cancellation: cancellation.clone(),
-                    state: TurnRunState::Running,
-                },
-            );
+            .map_err(|_| RpcError::internal("turn state lock was poisoned"))?;
+        if controls.get(&turn_id).is_some_and(|control| {
+            control.state == TurnRunState::Running || control.thread_id != thread_id
+        }) {
+            return Err(RpcError::invalid_params("turn ID is already in use"));
+        }
+        let previous = controls.insert(
+            turn_id.clone(),
+            TurnControl {
+                thread_id: thread_id.clone(),
+                cancellation: cancellation.clone(),
+                state: TurnRunState::Running,
+            },
+        );
         let runtime = self.runtime.clone();
         let turns = self.turns.clone();
         let background_turn_id = turn_id.clone();
         let background_thread_id = thread_id.clone();
-        thread::spawn(move || {
-            let result = block_on(runtime.run_turn_with_id_and_cancellation(
-                &background_thread_id,
-                background_turn_id.clone(),
-                input,
-                cancellation,
-            ));
+        let spawned = thread::Builder::new().spawn(move || {
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                block_on(async {
+                    let thread_id = &background_thread_id;
+                    let turn_id = background_turn_id.clone();
+                    match request {
+                        TurnRequest::Start {
+                            input,
+                            resumable: false,
+                        } => {
+                            runtime
+                                .run_turn_with_id_and_cancellation(
+                                    thread_id,
+                                    turn_id,
+                                    input,
+                                    cancellation,
+                                )
+                                .await
+                        }
+                        TurnRequest::Start {
+                            input,
+                            resumable: true,
+                        } => {
+                            runtime
+                                .run_resumable_turn(thread_id, turn_id, input, cancellation)
+                                .await
+                        }
+                        TurnRequest::Resume => {
+                            runtime.resume_turn(thread_id, turn_id, cancellation).await
+                        }
+                    }
+                })
+            }));
             if let Ok(mut turns) = turns.lock() {
                 if let Some(control) = turns.get_mut(&background_turn_id) {
                     control.state = match result {
-                        Ok(outcome) => TurnRunState::Completed {
+                        Ok(Ok(outcome)) => TurnRunState::Completed {
                             content: outcome.content,
                         },
-                        Err(RuntimeError::Cancelled(_)) => TurnRunState::Cancelled,
-                        Err(error) => TurnRunState::Failed {
+                        Ok(Err(RuntimeError::Cancelled(_))) => TurnRunState::Cancelled,
+                        Ok(Err(error)) => TurnRunState::Failed {
                             error: error.to_string(),
+                        },
+                        Err(_) => TurnRunState::Failed {
+                            error: "turn worker panicked".into(),
                         },
                     };
                 }
             }
         });
+        if let Err(error) = spawned {
+            if let Some(control) = previous {
+                controls.insert(turn_id, control);
+            } else {
+                controls.remove(&turn_id);
+            }
+            return Err(RpcError::internal(error.to_string()));
+        }
         Ok(json!({ "thread_id": thread_id, "turn_id": turn_id }))
     }
 }
@@ -285,11 +388,12 @@ fn block_on<F: Future>(future: F) -> F::Output {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
     use agent_harness_core::{
-        BoxFuture, CapabilityPolicy, LayeredContextCompiler, MemoryEventStore, ModelAdapter,
-        ModelError, ModelRequest, ModelResponse, ToolRegistry,
+        BoxFuture, CapabilityPolicy, JsonlEventStore, LayeredContextCompiler, MemoryEventStore,
+        ModelAdapter, ModelError, ModelRequest, ModelResponse, ToolRegistry,
     };
 
     use super::*;
@@ -307,6 +411,147 @@ mod tests {
 
     fn request(id: u64, method: &str, params: Value) -> Value {
         json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })
+    }
+
+    fn rpc(server: &AppServer, method: &str, params: Value) -> Value {
+        let mut output = Vec::new();
+        let input = format!("{}\n", request(1, method, params));
+        server.serve(input.as_bytes(), &mut output).unwrap();
+        serde_json::from_slice(&output).unwrap()
+    }
+
+    struct GatedModel(AtomicBool);
+
+    impl ModelAdapter for GatedModel {
+        fn complete<'a>(
+            &'a self,
+            _: ModelRequest,
+        ) -> BoxFuture<'a, Result<ModelResponse, ModelError>> {
+            Box::pin(std::future::poll_fn(|_| {
+                if self.0.load(Ordering::Acquire) {
+                    Poll::Ready(Ok(ModelResponse::text("continued")))
+                } else {
+                    Poll::Pending
+                }
+            }))
+        }
+    }
+
+    #[test]
+    fn reconnects_to_legacy_and_resumable_turns_over_json_rpc() {
+        let path = std::env::temp_dir().join(format!("nausicaa-app-{}.jsonl", TurnId::new()));
+        struct RemoveJournal(std::path::PathBuf);
+        impl Drop for RemoveJournal {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let journal = RemoveJournal(path);
+        let runtime = |model: Arc<dyn ModelAdapter>| {
+            Arc::new(AgentRuntime::new(
+                model,
+                Arc::new(JsonlEventStore::open(&journal.0).unwrap()),
+                Arc::new(LayeredContextCompiler::new()),
+                ToolRegistry::new(),
+                Arc::new(CapabilityPolicy::deny_by_default()),
+            ))
+        };
+        let legacy = TurnId::new();
+        let resumable = TurnId::new();
+        let (legacy_thread, resume_thread) = {
+            let runtime = runtime(Arc::new(GatedModel(AtomicBool::new(false))));
+            let legacy_thread = runtime.start_thread().unwrap();
+            let resume_thread = runtime.start_thread().unwrap();
+            let mut context = Context::from_waker(Waker::noop());
+            assert!(
+                std::pin::pin!(runtime.run_turn_with_id_and_cancellation(
+                    &legacy_thread,
+                    legacy.clone(),
+                    "legacy",
+                    CancellationToken::new(),
+                ))
+                .as_mut()
+                .poll(&mut context)
+                .is_pending()
+            );
+            assert!(
+                std::pin::pin!(runtime.run_resumable_turn(
+                    &resume_thread,
+                    resumable.clone(),
+                    "resume",
+                    CancellationToken::new(),
+                ))
+                .as_mut()
+                .poll(&mut context)
+                .is_pending()
+            );
+            (legacy_thread, resume_thread)
+        };
+        let model = Arc::new(GatedModel(AtomicBool::new(false)));
+        let runtime = runtime(model.clone());
+        let server = AppServer::new(runtime.clone());
+        let legacy_params = json!({ "thread_id": legacy_thread, "turn_id": legacy });
+        let resume_params = json!({ "thread_id": resume_thread, "turn_id": resumable });
+        let before = runtime.events(&resume_thread).unwrap();
+        assert_eq!(
+            rpc(&server, "turn/status", legacy_params.clone())["result"]["state"]["status"],
+            "recovery_required"
+        );
+        assert_eq!(
+            rpc(&server, "turn/resume", legacy_params)["error"]["code"],
+            -32602
+        );
+        assert_eq!(
+            rpc(&server, "turn/status", resume_params.clone())["result"]["state"],
+            json!({"status": "resumable", "next_model_iteration": 0})
+        );
+        assert_eq!(runtime.events(&resume_thread).unwrap(), before);
+        assert_eq!(
+            rpc(&server, "turn/resume", resume_params.clone())["result"]["turn_id"],
+            json!(resumable)
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        // Release the worker even if a check panics.
+        struct ReleaseModel(Arc<GatedModel>);
+        impl Drop for ReleaseModel {
+            fn drop(&mut self) {
+                self.0.0.store(true, Ordering::Release);
+            }
+        }
+        let release = ReleaseModel(model);
+        while rpc(&server, "turn/status", resume_params.clone())["result"]["state"]["status"]
+            != "running"
+        {
+            assert!(
+                Instant::now() < deadline,
+                "continuation did not take ownership"
+            );
+            thread::yield_now();
+        }
+        let reconnect = AppServer::new(runtime.clone());
+        assert_eq!(
+            rpc(&reconnect, "turn/resume", resume_params.clone())["error"]["code"],
+            -32602
+        );
+        assert_eq!(
+            rpc(
+                &reconnect,
+                "thread/recover",
+                json!({"thread_id": resume_thread})
+            )["error"]["code"],
+            -32603
+        );
+        drop(release);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let result = rpc(&reconnect, "turn/status", resume_params.clone());
+            if result["result"]["state"]["status"] == "completed" {
+                assert_eq!(result["result"]["state"]["content"], "continued");
+                break;
+            }
+            assert!(Instant::now() < deadline, "continuation did not finish");
+            thread::yield_now();
+        }
     }
 
     #[test]

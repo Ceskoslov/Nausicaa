@@ -844,7 +844,7 @@ impl EventStore for FaultyResumeStore {
 
 #[test]
 fn restart_closes_incomplete_tool_boundaries_and_resumes_durable_receipts() {
-    use agent_harness_core::CancellationToken;
+    use agent_harness_core::{CancellationToken, JournalTurnState};
 
     for boundary in [
         CrashBoundary::Approval,
@@ -909,6 +909,36 @@ fn restart_closes_incomplete_tool_boundaries_and_resumes_durable_receipts() {
             executions.clone(),
         );
         let before = runtime.events(&thread).unwrap();
+        let execution_count = executions.load(Ordering::SeqCst);
+        let status = runtime.turn_status(&thread, &turn).unwrap().unwrap();
+        match boundary {
+            CrashBoundary::AfterReceipt => {
+                assert_eq!(
+                    status.state,
+                    JournalTurnState::Resumable {
+                        next_model_iteration: 1
+                    }
+                );
+                assert!(status.unknown_call_ids.is_empty());
+            }
+            CrashBoundary::Approval => {
+                assert!(matches!(
+                    status.state,
+                    JournalTurnState::RecoveryRequired { .. }
+                ));
+                assert!(status.unknown_call_ids.is_empty());
+            }
+            CrashBoundary::Execution | CrashBoundary::BeforeReceipt => {
+                assert!(matches!(
+                    status.state,
+                    JournalTurnState::RecoveryRequired { .. }
+                ));
+                assert_eq!(status.unknown_call_ids, vec![call.id.clone()]);
+            }
+        }
+        assert_eq!(runtime.events(&thread).unwrap(), before);
+        assert_eq!(executions.load(Ordering::SeqCst), execution_count);
+        assert!(model.requests().is_empty());
         let resumed =
             block_on(runtime.resume_turn(&thread, turn.clone(), CancellationToken::new()));
         if matches!(boundary, CrashBoundary::AfterReceipt) {
@@ -927,7 +957,7 @@ fn restart_closes_incomplete_tool_boundaries_and_resumes_durable_receipts() {
             assert!(model.requests().is_empty());
             assert_eq!(runtime.events(&thread).unwrap(), before);
             let recovery = runtime.recover(&thread).unwrap();
-            assert_eq!(recovery.turns_marked_failed, vec![turn]);
+            assert_eq!(recovery.turns_marked_failed, vec![turn.clone()]);
             assert_eq!(recovery.receipts_recorded.len(), 1);
             let status = if matches!(boundary, CrashBoundary::Approval) {
                 ReceiptStatus::Failed
@@ -935,6 +965,13 @@ fn restart_closes_incomplete_tool_boundaries_and_resumes_durable_receipts() {
                 ReceiptStatus::Unknown
             };
             assert_eq!(recovery.receipts_recorded[0].status, status);
+            let recovered = runtime.turn_status(&thread, &turn).unwrap().unwrap();
+            assert!(matches!(recovered.state, JournalTurnState::Failed { .. }));
+            if status == ReceiptStatus::Unknown {
+                assert_eq!(recovered.unknown_call_ids, vec![call.id.clone()]);
+            } else {
+                assert!(recovered.unknown_call_ids.is_empty());
+            }
             assert_eq!(
                 executions.load(Ordering::SeqCst),
                 usize::from(matches!(boundary, CrashBoundary::BeforeReceipt))

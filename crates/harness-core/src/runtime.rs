@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::approval::{ApprovalDecision, ApprovalProvider, ApprovalRequest, DenyAllApprovals};
@@ -15,7 +16,7 @@ use crate::model::{
     ModelAdapter, ModelControl, ModelError, ModelProgressObserver, ModelRequest, StopReason,
 };
 use crate::policy::{CapabilityProjection, PolicyContext, ToolPolicy, project_capabilities};
-use crate::protocol::{ToolCall, ToolReceipt, TranscriptMessage};
+use crate::protocol::{ReceiptStatus, ToolCall, ToolReceipt, TranscriptMessage};
 use crate::recovery::{RecoveryReport, recover_thread};
 use crate::resume::{ModelBoundary, RESUME_VERSION, model_boundary};
 use crate::retry::{ModelRetryPolicy, RetryTimer, wait_for_retry};
@@ -45,6 +46,24 @@ pub struct TurnOutcome {
     pub turn_id: TurnId,
     pub content: String,
     pub model_iterations: usize,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct JournalTurnStatus {
+    pub state: JournalTurnState,
+    /// Calls whose execution outcome is unknown at this snapshot.
+    pub unknown_call_ids: Vec<CallId>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum JournalTurnState {
+    Running,
+    Completed { content: String },
+    Failed { error: String },
+    Cancelled,
+    Resumable { next_model_iteration: usize },
+    RecoveryRequired { reason: String },
 }
 
 #[derive(Debug, Error)]
@@ -233,8 +252,83 @@ impl AgentRuntime {
     }
 
     pub fn events(&self, thread_id: &ThreadId) -> Result<Vec<EventEnvelope>, RuntimeError> {
-        self.ensure_thread(thread_id)?;
-        Ok(self.store.load_thread(thread_id)?)
+        let events = self.store.load_thread(thread_id)?;
+        if !events
+            .iter()
+            .any(|event| matches!(event.event, RuntimeEvent::ThreadStarted))
+        {
+            return Err(RuntimeError::UnknownThread(thread_id.clone()));
+        }
+        Ok(events)
+    }
+
+    /// Read journal status and local ownership without recovering or continuing the turn.
+    /// A continuation request checks eligibility and acquires thread ownership again.
+    pub fn turn_status(
+        &self,
+        thread_id: &ThreadId,
+        turn_id: &TurnId,
+    ) -> Result<Option<JournalTurnStatus>, RuntimeError> {
+        let (events, running) = self.thread_guards().snapshot(thread_id, |owner| {
+            (self.events(thread_id), owner == Some(turn_id))
+        })?;
+        let events = events?;
+        let mut started = false;
+        let mut terminal = None;
+        let mut pending = BTreeSet::new();
+        let mut unknown = BTreeSet::new();
+        for envelope in events
+            .iter()
+            .filter(|e| e.turn_id.as_ref() == Some(turn_id))
+        {
+            match &envelope.event {
+                RuntimeEvent::TurnStarted => started = true,
+                RuntimeEvent::ToolExecutionStarted { prepared } => {
+                    pending.insert(&prepared.call_id);
+                }
+                RuntimeEvent::ToolReceiptRecorded { receipt } => {
+                    pending.remove(&receipt.call_id);
+                    if receipt.status == ReceiptStatus::Unknown {
+                        unknown.insert(&receipt.call_id);
+                    }
+                }
+                RuntimeEvent::TurnCompleted { content } => {
+                    terminal = Some(JournalTurnState::Completed {
+                        content: content.clone(),
+                    });
+                }
+                RuntimeEvent::TurnFailed { error } => {
+                    terminal = Some(JournalTurnState::Failed {
+                        error: error.clone(),
+                    });
+                }
+                RuntimeEvent::TurnCancelled => terminal = Some(JournalTurnState::Cancelled),
+                _ => {}
+            }
+        }
+        if !started {
+            return Ok(None);
+        }
+        if !running || terminal.is_some() {
+            unknown.extend(pending);
+        }
+        let state = terminal.unwrap_or_else(|| {
+            if running {
+                return JournalTurnState::Running;
+            }
+            match self.continuation_boundary(&events, turn_id) {
+                Ok(boundary) => JournalTurnState::Resumable {
+                    next_model_iteration: boundary.next_iteration,
+                },
+                Err(reason) => JournalTurnState::RecoveryRequired {
+                    reason: reason.into(),
+                },
+            }
+        });
+        Ok(Some(JournalTurnStatus {
+            state,
+            unknown_call_ids: unknown.into_iter().cloned().collect(),
+        }))
     }
 
     /// Recovers an exclusively-owned thread and publishes recovered events to
@@ -317,18 +411,19 @@ impl AgentRuntime {
         turn_id: TurnId,
         cancellation: CancellationToken,
     ) -> Result<TurnOutcome, RuntimeError> {
-        self.ensure_resumable_runtime(&turn_id)?;
         self.ensure_thread(thread_id)?;
-        let _active = self.acquire_thread(thread_id)?;
+        let active = self.acquire_thread(thread_id)?;
         let events = self.store.load_thread(thread_id)?;
-        let mut boundary =
-            model_boundary(&events, &turn_id).map_err(|reason| RuntimeError::TurnNotResumable {
+        let mut boundary = self
+            .continuation_boundary(&events, &turn_id)
+            .map_err(|reason| RuntimeError::TurnNotResumable {
                 turn_id: turn_id.clone(),
                 reason,
             })?;
         boundary.max_iterations = boundary
             .max_iterations
             .min(self.config.max_model_iterations);
+        active.set_turn(turn_id.clone())?;
         self.append(
             thread_id.clone(),
             Some(turn_id.clone()),
@@ -343,13 +438,29 @@ impl AgentRuntime {
     }
 
     fn ensure_resumable_runtime(&self, turn_id: &TurnId) -> Result<(), RuntimeError> {
-        if self.task_budget.is_some() || !self.hooks.is_empty() {
+        if let Some(reason) = self.resume_runtime_restriction() {
             return Err(RuntimeError::TurnNotResumable {
                 turn_id: turn_id.clone(),
-                reason: "version 1 requires a runtime without hooks or a process-local task budget",
+                reason,
             });
         }
         Ok(())
+    }
+
+    fn resume_runtime_restriction(&self) -> Option<&'static str> {
+        (self.task_budget.is_some() || !self.hooks.is_empty())
+            .then_some("version 1 requires a runtime without hooks or a process-local task budget")
+    }
+
+    fn continuation_boundary(
+        &self,
+        events: &[EventEnvelope],
+        turn_id: &TurnId,
+    ) -> Result<ModelBoundary, &'static str> {
+        if let Some(reason) = self.resume_runtime_restriction() {
+            return Err(reason);
+        }
+        model_boundary(events, turn_id)
     }
 
     async fn start_turn(
@@ -361,10 +472,11 @@ impl AgentRuntime {
         resumable: bool,
     ) -> Result<TurnOutcome, RuntimeError> {
         self.ensure_thread(thread_id)?;
-        let _active = self.acquire_thread(thread_id)?;
+        let active = self.acquire_thread(thread_id)?;
         let cancellation = cancellation.with_task_budget(self.task_budget.clone());
         self.ensure_turn_unused(thread_id, &turn_id)?;
         self.recover_exclusive(thread_id)?;
+        active.set_turn(turn_id.clone())?;
         self.append(
             thread_id.clone(),
             Some(turn_id.clone()),
@@ -842,11 +954,13 @@ impl AgentRuntime {
     }
 
     fn acquire_thread(&self, thread_id: &ThreadId) -> Result<ActiveThread<'_>, RuntimeError> {
-        self.store
-            .thread_guards()
-            .unwrap_or(&self.active_threads)
+        self.thread_guards()
             .try_acquire(thread_id)?
             .ok_or_else(|| RuntimeError::ConcurrentTurn(thread_id.clone()))
+    }
+
+    fn thread_guards(&self) -> &ThreadGuards {
+        self.store.thread_guards().unwrap_or(&self.active_threads)
     }
 
     fn cancel_turn<T>(
