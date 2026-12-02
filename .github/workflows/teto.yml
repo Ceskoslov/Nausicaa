@@ -180,7 +180,32 @@ jobs:
           for mode in core_only task; do
             teto/.venv/bin/teto score agent-run --input "$EVIDENCE_DIR/export/$mode.json" \
               --output "$EVIDENCE_DIR/$mode-score.json"
+            teto/.venv/bin/teto score agent-run --input "$EVIDENCE_DIR/export/$mode.json" \
+              --output "$EVIDENCE_DIR/$mode-rescore.json"
+            cmp "$EVIDENCE_DIR/$mode-score.json" "$EVIDENCE_DIR/$mode-rescore.json"
           done
+          python3 - "$EVIDENCE_DIR" <<'PY'
+          import hashlib
+          import json
+          import sys
+          from pathlib import Path
+
+          root = Path(sys.argv[1])
+          for mode in ("core_only", "task"):
+              artifact = root / "export" / f"{mode}.json"
+              report = json.loads((root / f"{mode}-score.json").read_bytes())
+              assert report["evidence"]["input_sha256"] == hashlib.sha256(artifact.read_bytes()).hexdigest()
+              assert report["evidence"]["suite_id"] == "rust-behavior-v1"
+              expected = {
+                  "clamp-repair": "pass" if mode == "task" else "fail",
+                  "even-equivalent": "pass",
+                  "sum-held-out": "pass",
+              }
+              assert report["case_count"] == len(report["cases"]) == len(expected)
+              for metric in ("verified_success", "no_false_completion"):
+                  actual = {case["id"]: case["scores"][metric]["status"] for case in report["cases"]}
+                  assert actual == expected, (mode, metric, actual)
+          PY
       - name: Archive verification and scores
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
