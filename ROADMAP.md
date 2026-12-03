@@ -11,9 +11,13 @@ remain usable without a provider, an app server, or an evaluator.
   unknown outcomes. The app server exposes read-only turn status and explicit
   model-boundary continuation.
 - The TUI exposes saved thread and turn status without starting a session.
-  The restart test reopens terminal history, an eligible model boundary and an
-  executions with missing or unknown receipts. Inspection starts no model or tools and
-  leaves the JSONL bytes intact, including an incomplete final record.
+  The restart test reopens terminal history, an eligible model boundary, and
+  executions with missing or unknown receipts. Inspection starts no model or
+  tools and leaves the JSONL bytes intact, including an incomplete final record.
+- The release-build journal growth probe compares baseline and candidate with
+  identical 50,005- and 250,005-event fixtures. It records restart, status,
+  cursor and full-read latency, peak memory, and journal size.
+  See the [measurements and reproduction steps](crates/app-server/JOURNAL_PROBE.md).
 - The fixed exact-content and Rust behavior suites run offline. The Teto
   compatibility workflow checks paired release and hold for exact-content
   evidence. It also checks Rust behavior case verdicts and byte-identical scores
@@ -27,21 +31,11 @@ See [architecture](ARCHITECTURE.md), the [evaluation guide](crates/eval/README.m
 and the [compatibility workflow](.github/workflows/teto.yml). The prior roadmap
 with its acceptance history is available with `git show ba6ead8:ROADMAP.md`.
 
-## Next standalone work
-
-### Measure journal growth before adding an index
-
-Reproduce the [prior journal probe](https://github.com/Ceskoslov/Nausicaa/blob/ba6ead800f709514f09ee7bee9701e42fe0d097a/ROADMAP.md#d-surface-durable-local-status-and-explicit-continuation)
-on a recorded machine with synthetic journals. Include restart time, status
-latency, cursor reads, peak memory, and journal size. Use the same event mixes
-for baseline and candidate. Add an index or retention feature only after a
-host workload identifies a limit. Include legacy replay and interrupted-write
-tests if the storage format changes.
-
 ## Work with a host or evaluator
 
 | Trigger | Owner and acceptance |
 | --- | --- |
+| A host workload identifies a journal size or latency limit | Reproduce the workload with the same inputs on baseline and candidate before choosing an index or retention feature. Include legacy replay and interrupted-write tests if the storage format changes. |
 | A host names an operation that survives its worker | The execution backend owns the durable operation ID and reconciliation. Kill the worker after execution-start and after the effect, reopen the journal, and show that recovery resolves an authoritative result or leaves it unknown without another execution. Ohmu publication is an existing reference. |
 | A host needs budgeted continuation across restart | The host supplies durable budget state. Verify restored accounting with fault injection before expanding v1 continuation. Keep old logs readable and document reader upgrade order before emitting new event types. |
 | A release decision needs evidence from a live model | Nausicaa owns runtime evidence. Pin the deployment, token counter, fixture, and environment. Record coverage, false completion, usage, cost, and latency on held-out cases. Teto owns scoring and calibrated thresholds when saved evidence is sufficient. |
