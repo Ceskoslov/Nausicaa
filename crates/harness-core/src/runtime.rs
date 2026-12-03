@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -20,7 +20,7 @@ use crate::protocol::{ReceiptStatus, ToolCall, ToolReceipt, TranscriptMessage};
 use crate::recovery::{RecoveryReport, recover_thread};
 use crate::resume::{ModelBoundary, RESUME_VERSION, model_boundary};
 use crate::retry::{ModelRetryPolicy, RetryTimer, wait_for_retry};
-use crate::store::{ActiveThread, EventStore, StoreError, ThreadGuards};
+use crate::store::{ActiveThread, EventStore, StoreError, ThreadGuards, read_jsonl_thread};
 use crate::tool::{ToolExecutionContext, ToolRegistry};
 
 #[derive(Clone, Debug)]
@@ -64,6 +64,102 @@ pub enum JournalTurnState {
     Cancelled,
     Resumable { next_model_iteration: usize },
     RecoveryRequired { reason: String },
+}
+
+impl JournalTurnStatus {
+    /// Inspect a saved JSONL turn without starting a runtime or repairing the log.
+    /// On Linux and macOS, an existing cooperating owner prevents inspection.
+    /// Replay uses the complete records preceding an incomplete final JSON value.
+    /// A resumable state describes the journal boundary; a runtime still checks
+    /// its configuration and acquires thread ownership before continuing.
+    pub fn inspect_jsonl(
+        path: impl AsRef<Path>,
+        thread_id: &ThreadId,
+        turn_id: &TurnId,
+    ) -> Result<Option<Self>, RuntimeError> {
+        let events = read_jsonl_thread(path.as_ref(), thread_id)?;
+        ensure_journal_thread(&events, thread_id)?;
+        Ok(Self::classify(&events, turn_id, false, || {
+            model_boundary(&events, turn_id)
+        }))
+    }
+
+    fn classify(
+        events: &[EventEnvelope],
+        turn_id: &TurnId,
+        running: bool,
+        boundary: impl FnOnce() -> Result<ModelBoundary, &'static str>,
+    ) -> Option<Self> {
+        let mut started = false;
+        let mut terminal = None;
+        let mut pending = BTreeSet::new();
+        let mut unknown = BTreeSet::new();
+        for envelope in events
+            .iter()
+            .filter(|e| e.turn_id.as_ref() == Some(turn_id))
+        {
+            match &envelope.event {
+                RuntimeEvent::TurnStarted => started = true,
+                RuntimeEvent::ToolExecutionStarted { prepared } => {
+                    pending.insert(&prepared.call_id);
+                }
+                RuntimeEvent::ToolReceiptRecorded { receipt } => {
+                    pending.remove(&receipt.call_id);
+                    if receipt.status == ReceiptStatus::Unknown {
+                        unknown.insert(&receipt.call_id);
+                    }
+                }
+                RuntimeEvent::TurnCompleted { content } => {
+                    terminal = Some(JournalTurnState::Completed {
+                        content: content.clone(),
+                    });
+                }
+                RuntimeEvent::TurnFailed { error } => {
+                    terminal = Some(JournalTurnState::Failed {
+                        error: error.clone(),
+                    });
+                }
+                RuntimeEvent::TurnCancelled => terminal = Some(JournalTurnState::Cancelled),
+                _ => {}
+            }
+        }
+        if !started {
+            return None;
+        }
+        if !running || terminal.is_some() {
+            unknown.extend(pending);
+        }
+        let state = terminal.unwrap_or_else(|| {
+            if running {
+                return JournalTurnState::Running;
+            }
+            match boundary() {
+                Ok(boundary) => JournalTurnState::Resumable {
+                    next_model_iteration: boundary.next_iteration,
+                },
+                Err(reason) => JournalTurnState::RecoveryRequired {
+                    reason: reason.into(),
+                },
+            }
+        });
+        Some(Self {
+            state,
+            unknown_call_ids: unknown.into_iter().cloned().collect(),
+        })
+    }
+}
+
+fn ensure_journal_thread(
+    events: &[EventEnvelope],
+    thread_id: &ThreadId,
+) -> Result<(), RuntimeError> {
+    if !events
+        .iter()
+        .any(|event| matches!(event.event, RuntimeEvent::ThreadStarted))
+    {
+        return Err(RuntimeError::UnknownThread(thread_id.clone()));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Error)]
@@ -253,12 +349,7 @@ impl AgentRuntime {
 
     pub fn events(&self, thread_id: &ThreadId) -> Result<Vec<EventEnvelope>, RuntimeError> {
         let events = self.store.load_thread(thread_id)?;
-        if !events
-            .iter()
-            .any(|event| matches!(event.event, RuntimeEvent::ThreadStarted))
-        {
-            return Err(RuntimeError::UnknownThread(thread_id.clone()));
-        }
+        ensure_journal_thread(&events, thread_id)?;
         Ok(events)
     }
 
@@ -273,62 +364,12 @@ impl AgentRuntime {
             (self.events(thread_id), owner == Some(turn_id))
         })?;
         let events = events?;
-        let mut started = false;
-        let mut terminal = None;
-        let mut pending = BTreeSet::new();
-        let mut unknown = BTreeSet::new();
-        for envelope in events
-            .iter()
-            .filter(|e| e.turn_id.as_ref() == Some(turn_id))
-        {
-            match &envelope.event {
-                RuntimeEvent::TurnStarted => started = true,
-                RuntimeEvent::ToolExecutionStarted { prepared } => {
-                    pending.insert(&prepared.call_id);
-                }
-                RuntimeEvent::ToolReceiptRecorded { receipt } => {
-                    pending.remove(&receipt.call_id);
-                    if receipt.status == ReceiptStatus::Unknown {
-                        unknown.insert(&receipt.call_id);
-                    }
-                }
-                RuntimeEvent::TurnCompleted { content } => {
-                    terminal = Some(JournalTurnState::Completed {
-                        content: content.clone(),
-                    });
-                }
-                RuntimeEvent::TurnFailed { error } => {
-                    terminal = Some(JournalTurnState::Failed {
-                        error: error.clone(),
-                    });
-                }
-                RuntimeEvent::TurnCancelled => terminal = Some(JournalTurnState::Cancelled),
-                _ => {}
-            }
-        }
-        if !started {
-            return Ok(None);
-        }
-        if !running || terminal.is_some() {
-            unknown.extend(pending);
-        }
-        let state = terminal.unwrap_or_else(|| {
-            if running {
-                return JournalTurnState::Running;
-            }
-            match self.continuation_boundary(&events, turn_id) {
-                Ok(boundary) => JournalTurnState::Resumable {
-                    next_model_iteration: boundary.next_iteration,
-                },
-                Err(reason) => JournalTurnState::RecoveryRequired {
-                    reason: reason.into(),
-                },
-            }
-        });
-        Ok(Some(JournalTurnStatus {
-            state,
-            unknown_call_ids: unknown.into_iter().cloned().collect(),
-        }))
+        Ok(JournalTurnStatus::classify(
+            &events,
+            turn_id,
+            running,
+            || self.continuation_boundary(&events, turn_id),
+        ))
     }
 
     /// Recovers an exclusively-owned thread and publishes recovered events to

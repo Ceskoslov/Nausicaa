@@ -210,7 +210,14 @@ as explicit continuation. Both pending execution without a live owner and
 durable unknown receipts remain visible in the response. Recovery and the
 resume worker serialize through the existing guard. The status snapshot scans
 the thread events and requires no journal migration or persisted index.
-The TUI starts a new thread on startup.
+Interactive TUI startup creates a new thread. The TUI's separate `status`
+command uses the same journal status classifier without constructing a runtime.
+It opens the existing JSONL file read-only and takes the same ownership lock
+as a writer on Linux and macOS. The reader shares the writer's parser, including
+sequence ordering, rejection of corrupt records, and replay of the complete
+prefix before an incomplete final value. Only the writer archives and repairs
+the tail. Status reports journal eligibility; the app server still checks
+runtime restrictions and ownership when it receives an explicit continuation.
 
 The [Ohmu evidence compatibility job](.github/workflows/teto.yml) tests a
 cross-repository artifact boundary with synthetic inputs and a loopback model.

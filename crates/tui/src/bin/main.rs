@@ -2,14 +2,15 @@ mod options;
 
 use std::env;
 use std::fs;
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use agent_harness_context_fs::{FsContextCompiler, FsContextConfig};
 use agent_harness_core::{
-    Access, AgentRuntime, BoxFuture, CapabilityPolicy, DirectExecutor, JsonlEventStore,
-    ModelAdapter, ModelError, ModelRequest, ModelResponse, PromptLayer, PromptSegment,
-    RuntimeConfig, ToolRegistry,
+    Access, AgentRuntime, BoxFuture, CapabilityPolicy, DirectExecutor, JournalTurnStatus,
+    JsonlEventStore, ModelAdapter, ModelError, ModelRequest, ModelResponse, PromptLayer,
+    PromptSegment, RuntimeConfig, ThreadId, ToolRegistry, TurnId,
 };
 use agent_harness_executor_process::{
     BubblewrapRunner, LocalProcessRunner, ProcessRunner, register_editing_tools,
@@ -51,13 +52,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         print_help();
         return Ok(());
     }
+    if arguments
+        .first()
+        .is_some_and(|argument| argument == "status")
+    {
+        return inspect_status(&arguments[1..]);
+    }
     let options = options::Options::parse(&arguments, |name| env::var(name).ok())?;
-    let workspace = options
-        .workspace
-        .as_ref()
-        .map(PathBuf::from)
-        .unwrap_or(env::current_dir()?)
-        .canonicalize()?;
+    let workspace = resolve_workspace(options.workspace.as_deref())?;
     let model: Arc<dyn ModelAdapter> = if options.demo {
         Arc::new(DemoModel)
     } else {
@@ -146,9 +148,49 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn resolve_workspace(path: Option<&str>) -> io::Result<PathBuf> {
+    match path {
+        Some(path) => PathBuf::from(path),
+        None => env::current_dir()?,
+    }
+    .canonicalize()
+}
+
+fn inspect_status(arguments: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let (thread, turn, workspace) = match arguments {
+        [thread, turn] => (thread, turn, None),
+        [thread, turn, flag, workspace] if flag == "--workspace" => {
+            (thread, turn, Some(workspace.as_str()))
+        }
+        _ => {
+            return Err(
+                "usage: agent-harness-tui status <thread-id> <turn-id> [--workspace <path>]".into(),
+            );
+        }
+    };
+    let thread_id = ThreadId::from(thread.as_str());
+    let turn_id = TurnId::from(turn.as_str());
+    let path = resolve_workspace(workspace)?.join(".agent-harness/events.jsonl");
+    let status = JournalTurnStatus::inspect_jsonl(&path, &thread_id, &turn_id)
+        .map_err(|error| format!("{}: {error}", path.display()))?
+        .ok_or_else(|| format!("turn `{turn_id}` does not exist in thread `{thread_id}`"))?;
+    let result = serde_json::json!({
+        "thread_id": thread_id,
+        "turn_id": turn_id,
+        "state": status.state,
+        "unknown_call_ids": status.unknown_call_ids,
+    });
+    let mut output = io::stdout().lock();
+    serde_json::to_writer_pretty(&mut output, &result)?;
+    writeln!(output)?;
+    Ok(())
+}
+
 fn print_help() {
     println!(
         "agent-harness-tui\n\n\
+         agent-harness-tui status <thread-id> <turn-id> [--workspace <path>]\n\
+           Inspect a saved turn without starting a session\n\n\
          Options:\n\
            --demo                Use the built-in offline demo model\n\
            --workspace <path>    Workspace and event-store location\n\

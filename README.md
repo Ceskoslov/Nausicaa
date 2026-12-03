@@ -281,6 +281,32 @@ The default tool policy is:
 
 TUI events are stored at `<workspace>/.agent-harness/events.jsonl`.
 
+### Inspect a saved TUI turn
+
+The interactive header shows the thread ID, and each turn-start entry shows
+its turn ID. To find IDs in an older journal, list the saved turn starts with
+`jq` from the workspace root:
+
+```sh
+jq -Rr 'fromjson? | select(.event.type == "turn_started") | [.thread_id, .turn_id] | @tsv' .agent-harness/events.jsonl
+```
+
+After closing the live session, pass both IDs to the terminal status command:
+
+```sh
+cargo run -p agent-harness-tui --offline -- status THREAD_ID TURN_ID --workspace .
+```
+
+The command prints JSON with the state and `unknown_call_ids`. It requires an
+existing journal and opens it read-only, without starting a model, registering
+tools, or running recovery. On Linux and macOS it reports a lock error while
+another cooperating process owns the journal. It reads complete records before
+an incomplete final JSON value and leaves the original bytes in place.
+A `resumable` result identifies a saved model boundary. Use the app server for
+explicit recovery or continuation.
+
+### Live TUI progress
+
 Live requests use SSE by default; use `--no-stream` for endpoints without SSE.
 The live preview is labelled **draft (unvalidated)** and keeps only the latest
 64 KiB. A validated durable assistant message replaces it; interrupted drafts are

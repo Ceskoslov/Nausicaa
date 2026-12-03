@@ -190,51 +190,14 @@ impl JsonlEventStore {
             .append(true)
             .open(&path)
             .map_err(io_error)?;
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        flock(&file, libc::LOCK_EX | libc::LOCK_NB).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::WouldBlock {
-                StoreError::Locked(path.clone())
-            } else {
-                io_error(error)
-            }
-        })?;
-
-        let mut log = JsonlFile { file };
+        let mut log = lock_log(file, &path)?;
         let file = &mut log.file;
-        let mut events = Vec::new();
-        let mut reader = BufReader::new(&*file);
-        let mut line = Vec::new();
-        let mut line_number = 0;
-        let mut valid_bytes = 0_u64;
-        let mut torn_tail = None;
-        let mut needs_newline = false;
-        loop {
-            line.clear();
-            let count = reader.read_until(b'\n', &mut line).map_err(io_error)?;
-            if count == 0 {
-                break;
-            }
-            line_number += 1;
-            let terminated = line.ends_with(b"\n");
-            if !line.iter().all(u8::is_ascii_whitespace) {
-                match serde_json::from_slice::<EventEnvelope>(&line) {
-                    Ok(event) => events.push(event),
-                    Err(error) if !terminated && error.is_eof() => {
-                        torn_tail = Some(line.clone());
-                        break;
-                    }
-                    Err(error) => {
-                        return Err(StoreError::Corrupt {
-                            line: line_number,
-                            message: error.to_string(),
-                        });
-                    }
-                }
-            }
-            valid_bytes += count as u64;
-            needs_newline = !terminated;
-        }
-        drop(reader);
+        let ParsedJournal {
+            events,
+            valid_bytes,
+            torn_tail,
+            needs_newline,
+        } = parse_journal(file)?;
 
         // Only an unterminated, syntactically incomplete final record is
         // repairable. Preserve it durably before modifying the original log.
@@ -271,7 +234,6 @@ impl JsonlEventStore {
             }
             None
         };
-        events.sort_by_key(|event| event.sequence);
         let next_sequence = events
             .iter()
             .map(|event| event.sequence)
@@ -345,6 +307,81 @@ impl EventStore for JsonlEventStore {
             .cloned()
             .collect())
     }
+}
+
+/// Read an existing log under the same ownership lock as a writer.
+pub(crate) fn read_jsonl_thread(
+    path: &Path,
+    thread_id: &ThreadId,
+) -> Result<Vec<EventEnvelope>, StoreError> {
+    let log = lock_log(File::open(path).map_err(io_error)?, path)?;
+    Ok(parse_journal(&log.file)?
+        .events
+        .into_iter()
+        .filter(|event| &event.thread_id == thread_id)
+        .collect())
+}
+
+fn lock_log(file: File, _path: &Path) -> Result<JsonlFile, StoreError> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    flock(&file, libc::LOCK_EX | libc::LOCK_NB).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::WouldBlock {
+            StoreError::Locked(_path.to_path_buf())
+        } else {
+            io_error(error)
+        }
+    })?;
+    Ok(JsonlFile { file })
+}
+
+struct ParsedJournal {
+    events: Vec<EventEnvelope>,
+    valid_bytes: u64,
+    torn_tail: Option<Vec<u8>>,
+    needs_newline: bool,
+}
+
+fn parse_journal(file: &File) -> Result<ParsedJournal, StoreError> {
+    let mut events = Vec::new();
+    let mut reader = BufReader::new(file);
+    let mut line = Vec::new();
+    let mut line_number = 0;
+    let mut valid_bytes = 0_u64;
+    let mut torn_tail = None;
+    let mut needs_newline = false;
+    loop {
+        line.clear();
+        let count = reader.read_until(b'\n', &mut line).map_err(io_error)?;
+        if count == 0 {
+            break;
+        }
+        line_number += 1;
+        let terminated = line.ends_with(b"\n");
+        if !line.iter().all(u8::is_ascii_whitespace) {
+            match serde_json::from_slice::<EventEnvelope>(&line) {
+                Ok(event) => events.push(event),
+                Err(error) if !terminated && error.is_eof() => {
+                    torn_tail = Some(line);
+                    break;
+                }
+                Err(error) => {
+                    return Err(StoreError::Corrupt {
+                        line: line_number,
+                        message: error.to_string(),
+                    });
+                }
+            }
+        }
+        valid_bytes += count as u64;
+        needs_newline = !terminated;
+    }
+    events.sort_by_key(|event| event.sequence);
+    Ok(ParsedJournal {
+        events,
+        valid_bytes,
+        torn_tail,
+        needs_newline,
+    })
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

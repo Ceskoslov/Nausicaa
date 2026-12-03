@@ -405,6 +405,10 @@ fn drain_events(
         match &event.event {
             RuntimeEvent::TurnStarted => {
                 state.current_turn = event.turn_id.clone();
+                if let Some(turn_id) = &event.turn_id {
+                    state.push_log(format!("turn started: {turn_id}"));
+                    changed = true;
+                }
                 state.draft.clear();
                 state.settled = true;
             }

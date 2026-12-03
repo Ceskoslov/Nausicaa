@@ -10,6 +10,10 @@ remain usable without a provider, an app server, or an evaluator.
   action, and persists execution-start and receipts. Journal replay preserves
   unknown outcomes. The app server exposes read-only turn status and explicit
   model-boundary continuation.
+- The TUI exposes saved thread and turn status without starting a session.
+  The restart test reopens terminal history, an eligible model boundary and an
+  executions with missing or unknown receipts. Inspection starts no model or tools and
+  leaves the JSONL bytes intact, including an incomplete final record.
 - The fixed exact-content and Rust behavior suites run offline. The Teto
   compatibility workflow checks paired release and hold for exact-content
   evidence. It also checks Rust behavior case verdicts and byte-identical scores
@@ -24,15 +28,6 @@ and the [compatibility workflow](.github/workflows/teto.yml). The prior roadmap
 with its acceptance history is available with `git show ba6ead8:ROADMAP.md`.
 
 ## Next standalone work
-
-### Read-only TUI restart status
-
-Use the journal-derived status already available to the app server. Let a user
-identify a saved thread and turn and inspect its state before choosing recovery
-or continuation. Verify terminal history, an eligible model boundary, and an
-unknown receipt after reopening the log. The inspection path must issue zero
-model and tool calls and append zero journal events. Keep explicit recovery and
-continuation in the app server until the TUI has a concrete interaction for each.
 
 ### Measure journal growth before adding an index
 
