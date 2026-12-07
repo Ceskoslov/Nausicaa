@@ -141,6 +141,33 @@ at the same inode, as older binaries and tools writing directly can bypass the
 lock. Other platforms and custom stores must coordinate ownership with the host.
 JSONL history remains in memory and the lock is local to the file.
 
+### Ohmu publication restart check
+
+The [Linux integration job](.github/workflows/ohmu-recovery.yml) uses the
+current Nausicaa checkout with Ohmu pinned to `9df7166`. For each interruption
+point, a scripted model requests an approved `ohmu_apply` and the parent
+kills the worker after durable execution-start. The first worker stops before
+Ohmu executes the action. The second stops after Ohmu commits the publication
+and before the executor returns a result to the runtime.
+
+On restart, the saved turn requires recovery and exposes the unknown call ID.
+Explicit recovery records a single unknown receipt with the original
+prepared action and closes the turn. Ohmu looks up the operation ID from
+that action in its durable operation ledger. Before the effect there is no
+operation to confirm. After the commit, the lookup confirms publication and
+leaves the page bytes and inode intact. The runtime retains the original
+unknown receipt as the record of what it observed. A second recovery leaves
+the journal bytes intact. The probe exercises process death on a local
+filesystem at these two boundaries. It uses the existing journal format.
+
+To reproduce on Linux with Rust 1.98.0, Python 3.12, and dependencies already
+cached, run from the Nausicaa repository root:
+
+```sh
+RUSTUP_TOOLCHAIN=1.98.0 python3 .github/scripts/check_ohmu_publication_restart.py \
+  --ohmu ../Ohmu --revision 9df71667d7944db117512555af45cb783b45923e
+```
+
 ### Explicit model-boundary resumption
 
 `run_resumable_turn` records `turn_resumable` version 1 after durable user

@@ -1,0 +1,30 @@
+name: Ohmu publication recovery
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  publication-restart:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: 1.98.0
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: Ceskoslov/Ohmu
+          ref: 9df71667d7944db117512555af45cb783b45923e
+          path: ohmu
+          persist-credentials: false
+      - name: Prepare locked dependencies
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          cargo fetch --locked
+          cargo fetch --manifest-path ohmu/Cargo.toml --locked
+      - name: Verify publication recovery across worker death
+        run: python3 .github/scripts/check_ohmu_publication_restart.py --ohmu ohmu

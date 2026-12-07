@@ -26,6 +26,11 @@ remain usable without a provider, an app server, or an evaluator.
   reconciliation. The evidence workflow scores a pinned Ohmu producer against
   versioned annotations. These checks exercise the integration without adding
   dependencies to the runtime.
+- The [Ohmu publication restart check](ARCHITECTURE.md#ohmu-publication-restart-check)
+  kills a worker after durable execution-start, before the publish effect and
+  again after a committed publication. The restarted runtime preserves unknown
+  receipts, and Ohmu resolves the committed operation by ID. Recovery runs no
+  model or tools.
 
 See [architecture](ARCHITECTURE.md), the [evaluation guide](crates/eval/README.md),
 and the [compatibility workflow](.github/workflows/teto.yml). The prior roadmap
@@ -36,7 +41,7 @@ with its acceptance history is available with `git show ba6ead8:ROADMAP.md`.
 | Trigger | Owner and acceptance |
 | --- | --- |
 | A host workload identifies a journal size or latency limit | Reproduce the workload with the same inputs on baseline and candidate before choosing an index or retention feature. Include legacy replay and interrupted-write tests if the storage format changes. |
-| A host names an operation that survives its worker | The execution backend owns the durable operation ID and reconciliation. Kill the worker after execution-start and after the effect, reopen the journal, and show that recovery resolves an authoritative result or leaves it unknown without another execution. Ohmu publication is an existing reference. |
+| Another host names an operation that survives its worker | The execution backend owns the durable operation ID and reconciliation. Apply the Ohmu restart check's two interruption points and require an authoritative result or a visible unknown outcome without another execution. |
 | A host needs budgeted continuation across restart | The host supplies durable budget state. Verify restored accounting with fault injection before expanding v1 continuation. Keep old logs readable and document reader upgrade order before emitting new event types. |
 | A release decision needs evidence from a live model | Nausicaa owns runtime evidence. Pin the deployment, token counter, fixture, and environment. Record coverage, false completion, usage, cost, and latency on held-out cases. Teto owns scoring and calibrated thresholds when saved evidence is sufficient. |
 | An Ohmu release requires a runtime change | Ohmu owns its Git pin. Verify a single source per runtime crate, the candidate workflow, and replay of the previous supported journals before updating the pin. |
