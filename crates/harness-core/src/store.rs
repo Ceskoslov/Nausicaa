@@ -36,6 +36,23 @@ pub trait EventStore: Send + Sync {
 
     fn load_thread(&self, thread_id: &ThreadId) -> Result<Vec<EventEnvelope>, StoreError>;
 
+    /// From one snapshot, return events with sequence strictly greater than
+    /// the cursor, in the same order as `load_thread`.
+    /// Return `None` if the full history lacks a `ThreadStarted` event.
+    fn load_thread_after(
+        &self,
+        thread_id: &ThreadId,
+        after_sequence: u64,
+    ) -> Result<Option<Vec<EventEnvelope>>, StoreError> {
+        let events = self.load_thread(thread_id)?;
+        Ok(events.iter().any(is_thread_start).then(|| {
+            events
+                .into_iter()
+                .filter(|event| event.sequence > after_sequence)
+                .collect()
+        }))
+    }
+
     /// Share turn and recovery ownership across runtimes using this store.
     /// Custom stores may return a shared guard set or coordinate externally.
     fn thread_guards(&self) -> Option<&ThreadGuards> {
@@ -146,6 +163,19 @@ impl EventStore for MemoryEventStore {
             .filter(|event| &event.thread_id == thread_id)
             .cloned()
             .collect())
+    }
+
+    fn load_thread_after(
+        &self,
+        thread_id: &ThreadId,
+        after_sequence: u64,
+    ) -> Result<Option<Vec<EventEnvelope>>, StoreError> {
+        let state = self.state.lock().map_err(|_| StoreError::Poisoned)?;
+        Ok(load_sorted_thread_after(
+            &state.events,
+            thread_id,
+            after_sequence,
+        ))
     }
 }
 
@@ -307,6 +337,41 @@ impl EventStore for JsonlEventStore {
             .cloned()
             .collect())
     }
+
+    fn load_thread_after(
+        &self,
+        thread_id: &ThreadId,
+        after_sequence: u64,
+    ) -> Result<Option<Vec<EventEnvelope>>, StoreError> {
+        let state = self.state.lock().map_err(|_| StoreError::Poisoned)?;
+        Ok(load_sorted_thread_after(
+            &state.events,
+            thread_id,
+            after_sequence,
+        ))
+    }
+}
+
+fn load_sorted_thread_after(
+    events: &[EventEnvelope],
+    thread_id: &ThreadId,
+    after_sequence: u64,
+) -> Option<Vec<EventEnvelope>> {
+    let start = events.partition_point(|event| event.sequence <= after_sequence);
+    events
+        .iter()
+        .any(|event| &event.thread_id == thread_id && is_thread_start(event))
+        .then(|| {
+            events[start..]
+                .iter()
+                .filter(|event| &event.thread_id == thread_id)
+                .cloned()
+                .collect()
+        })
+}
+
+pub(crate) fn is_thread_start(event: &EventEnvelope) -> bool {
+    matches!(event.event, RuntimeEvent::ThreadStarted)
 }
 
 /// Read an existing log under the same ownership lock as a writer.

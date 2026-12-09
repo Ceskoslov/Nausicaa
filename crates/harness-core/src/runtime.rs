@@ -20,7 +20,9 @@ use crate::protocol::{ReceiptStatus, ToolCall, ToolReceipt, TranscriptMessage};
 use crate::recovery::{RecoveryReport, recover_thread};
 use crate::resume::{ModelBoundary, RESUME_VERSION, model_boundary};
 use crate::retry::{ModelRetryPolicy, RetryTimer, wait_for_retry};
-use crate::store::{ActiveThread, EventStore, StoreError, ThreadGuards, read_jsonl_thread};
+use crate::store::{
+    ActiveThread, EventStore, StoreError, ThreadGuards, is_thread_start, read_jsonl_thread,
+};
 use crate::tool::{ToolExecutionContext, ToolRegistry};
 
 #[derive(Clone, Debug)]
@@ -153,10 +155,7 @@ fn ensure_journal_thread(
     events: &[EventEnvelope],
     thread_id: &ThreadId,
 ) -> Result<(), RuntimeError> {
-    if !events
-        .iter()
-        .any(|event| matches!(event.event, RuntimeEvent::ThreadStarted))
-    {
+    if !events.iter().any(is_thread_start) {
         return Err(RuntimeError::UnknownThread(thread_id.clone()));
     }
     Ok(())
@@ -351,6 +350,17 @@ impl AgentRuntime {
         let events = self.store.load_thread(thread_id)?;
         ensure_journal_thread(&events, thread_id)?;
         Ok(events)
+    }
+
+    /// Read events strictly after a journal sequence in an existing thread.
+    pub fn events_after(
+        &self,
+        thread_id: &ThreadId,
+        after_sequence: u64,
+    ) -> Result<Vec<EventEnvelope>, RuntimeError> {
+        self.store
+            .load_thread_after(thread_id, after_sequence)?
+            .ok_or_else(|| RuntimeError::UnknownThread(thread_id.clone()))
     }
 
     /// Read journal status and local ownership without recovering or continuing the turn.
@@ -962,16 +972,7 @@ impl AgentRuntime {
     }
 
     fn ensure_thread(&self, thread_id: &ThreadId) -> Result<(), RuntimeError> {
-        let exists = self
-            .store
-            .load_thread(thread_id)?
-            .iter()
-            .any(|event| matches!(event.event, RuntimeEvent::ThreadStarted));
-        if exists {
-            Ok(())
-        } else {
-            Err(RuntimeError::UnknownThread(thread_id.clone()))
-        }
+        ensure_journal_thread(&self.store.load_thread(thread_id)?, thread_id)
     }
 
     fn ensure_turn_unused(

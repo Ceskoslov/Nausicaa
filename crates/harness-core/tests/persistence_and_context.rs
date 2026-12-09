@@ -35,7 +35,14 @@ fn incomplete_tail_is_archived_and_new_events_remain_replayable() {
         fs::read(store.recovered_tail_path().unwrap()).unwrap(),
         torn
     );
-    assert_eq!(store.load_thread(&thread).unwrap(), vec![first]);
+    assert_eq!(store.load_thread(&thread).unwrap(), vec![first.clone()]);
+    assert!(
+        store
+            .load_thread_after(&thread, first.sequence)
+            .unwrap()
+            .unwrap()
+            .is_empty()
+    );
     let second = store
         .append(thread.clone(), None, RuntimeEvent::TurnCancelled)
         .unwrap();
@@ -43,7 +50,11 @@ fn incomplete_tail_is_archived_and_new_events_remain_replayable() {
     drop(store);
     let store = JsonlEventStore::open(&path).unwrap();
     assert!(store.recovered_tail_path().is_none());
-    assert_eq!(store.load_thread(&thread).unwrap().len(), 2);
+    assert_eq!(
+        store.load_thread_after(&thread, first.sequence).unwrap(),
+        Some(vec![second.clone()])
+    );
+    assert_eq!(store.load_thread(&thread).unwrap(), vec![first, second]);
     drop(store);
     fs::remove_dir_all(directory).unwrap();
 }

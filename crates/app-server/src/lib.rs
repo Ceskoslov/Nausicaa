@@ -156,14 +156,11 @@ impl AppServer {
             }
             "thread/events" => {
                 let thread_id = thread_param(params)?;
-                let after_sequence = params.get("after_sequence").and_then(Value::as_u64);
-                let events = self
-                    .runtime
-                    .events(&thread_id)
-                    .map_err(runtime_error)?
-                    .into_iter()
-                    .filter(|event| after_sequence.is_none_or(|sequence| event.sequence > sequence))
-                    .collect::<Vec<_>>();
+                let events = match params.get("after_sequence").and_then(Value::as_u64) {
+                    Some(sequence) => self.runtime.events_after(&thread_id, sequence),
+                    None => self.runtime.events(&thread_id),
+                }
+                .map_err(runtime_error)?;
                 serde_json::to_value(events).map_err(|error| RpcError::internal(error.to_string()))
             }
             "thread/recover" => {
@@ -493,6 +490,38 @@ mod tests {
         let legacy_params = json!({ "thread_id": legacy_thread, "turn_id": legacy });
         let resume_params = json!({ "thread_id": resume_thread, "turn_id": resumable });
         let before = runtime.events(&resume_thread).unwrap();
+        let legacy_events = runtime.events(&legacy_thread).unwrap();
+        assert_eq!(
+            rpc(
+                &server,
+                "thread/events",
+                json!({"thread_id": legacy_thread, "after_sequence": legacy_events[0].sequence})
+            )["result"],
+            json!(legacy_events[1..])
+        );
+        assert_eq!(
+            rpc(
+                &server,
+                "thread/events",
+                json!({"thread_id": resume_thread, "after_sequence": u64::MAX})
+            )["result"],
+            json!([])
+        );
+        let missing_thread = ThreadId::new();
+        let full_error = rpc(
+            &server,
+            "thread/events",
+            json!({"thread_id": missing_thread}),
+        );
+        assert_eq!(full_error["error"]["code"], -32603);
+        assert_eq!(
+            rpc(
+                &server,
+                "thread/events",
+                json!({"thread_id": missing_thread, "after_sequence": u64::MAX})
+            ),
+            full_error
+        );
         assert_eq!(
             rpc(&server, "turn/status", legacy_params.clone())["result"]["state"]["status"],
             "recovery_required"

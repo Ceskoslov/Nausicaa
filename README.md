@@ -578,7 +578,7 @@ task budgets. The app server exposes the same opt-in boundary through JSON-RPC.
 | --- | --- | --- |
 | `server/health` | `{}` | `{ "status": "ok" }` |
 | `thread/start` | `{}` | A newly generated `thread_id`. |
-| `thread/events` | `thread_id`, optional `after_sequence` | Durable event envelopes, filtered to sequences greater than the cursor. |
+| `thread/events` | `thread_id`, optional `after_sequence` | Durable event envelopes with sequences strictly greater than the cursor. Supply the last seen sequence when polling for new events. |
 | `thread/recover` | `thread_id` | Receipts created and turns failed during recovery. |
 | `turn/start` | `thread_id`, `input`, optional `resumable` | A generated `turn_id`. Pass `resumable: true` to write v1 continuation metadata. |
 | `turn/status` | `turn_id`, optional `thread_id` | With both IDs, returns journal and ownership status and `unknown_call_ids`. The turn-ID-only form returns the legacy process-local worker state. |

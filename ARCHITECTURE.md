@@ -141,6 +141,14 @@ at the same inode, as older binaries and tools writing directly can bypass the
 lock. Other platforms and custom stores must coordinate ownership with the host.
 JSONL history remains in memory and the lock is local to the file.
 
+For `thread/events` with an `after_sequence` cursor, the built-in stores
+validate the thread and locate the suffix of the existing sequence-ordered
+event vector under one store lock. They clone only the matching events in
+that suffix. Thread existence still needs a scan for the start record.
+`EventStore::load_thread_after` defaults to filtering `load_thread` from one
+snapshot, so existing custom store implementations can continue to use it.
+The JSON-RPC contract and on-disk records require no migration.
+
 ### Ohmu publication restart check
 
 The [Linux integration job](.github/workflows/ohmu-recovery.yml) uses the
