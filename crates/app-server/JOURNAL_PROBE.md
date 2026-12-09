@@ -44,36 +44,66 @@ the probe was about 1.06 GiB. The single-thread, warm-cache fixture quantifies
 growth for this event mix. A host workload and its latency or memory limit
 will determine whether indexing or retention is warranted.
 
+## Cursor read follow-up
+
+The 2026-12-09 rerun compares `5ede48f` with `f2ddb57` on the same WSL2
+environment and toolchain described above. It uses the same driver, two fixture
+digests, and sampling procedure. The candidate takes the sequence suffix under
+the store lock and clones only the matching thread events in that suffix.
+
+| Events | Runtime | Restart (ms) | Status (ms) | Cursor (ms) | Full read (ms) | Peak RSS (MiB) |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 50,005 | baseline | 41.28 | 5.38 | 6.21 | 224.49 | 221.6 |
+| 50,005 | candidate | 40.89 | 5.31 | 0.04 | 235.00 | 221.5 |
+| 250,005 | baseline | 202.13 | 78.83 | 78.30 | 1,001.80 | 1,081.3 |
+| 250,005 | candidate | 207.47 | 82.08 | 0.04 | 946.21 | 1,081.4 |
+
+The driver verifies the result of the 20-event cursor read, the resumable turn
+status, and the full read count in each process. The fixture digests were
+identical before and after the runs. Peak RSS includes the full read and its
+response buffer. The probe measures recent-cursor polling on one thread.
+Thread existence can still require scanning the in-memory journal. Status and
+full reads still load the thread's history.
+
 ## Reproduce
 
 From the repository root, use the same driver source for both revisions.
-The benchmark writes only synthetic data in a temporary directory.
+The benchmark writes only synthetic data in a temporary directory. Set the
+revision pair below to `dd259c8` and `7e5f186` to repeat the original comparison.
 
 ```bash
 set -euo pipefail
+baseline=5ede48f
+candidate=f2ddb57
 probe_dir=$(mktemp -d)
 probe_source=$PWD/crates/app-server/examples/journal_probe.rs
 probe_example=crates/app-server/examples/journal_probe.rs
 
-for revision in dd259c8 7e5f186; do
-  git worktree add --detach "$probe_dir/$revision" "$revision"
-  mkdir -p "$probe_dir/$revision/crates/app-server/examples"
-  cp "$probe_source" "$probe_dir/$revision/$probe_example"
+for revision in "$baseline" "$candidate"; do
+  worktree="$probe_dir/$revision"
+  git worktree add --detach "$worktree" "$revision"
+  mkdir -p "$worktree/crates/app-server/examples"
+  cp "$probe_source" "$worktree/$probe_example"
   cargo build --release --offline -p agent-harness-app-server --example journal_probe \
-    --manifest-path "$probe_dir/$revision/Cargo.toml" \
-    --target-dir "$probe_dir/$revision/target"
+    --manifest-path "$worktree/Cargo.toml" \
+    --target-dir "$worktree/target"
+  if git -C "$worktree" ls-files --error-unmatch "$probe_example" >/dev/null 2>&1; then
+    git -C "$worktree" restore -- "$probe_example"
+  else
+    rm "$worktree/$probe_example"
+  fi
 done
 
 for turns in 10000 50000; do
   journal="$probe_dir/$turns.jsonl"
-  "$probe_dir/7e5f186/target/release/examples/journal_probe" generate "$journal" "$turns"
+  "$probe_dir/$candidate/target/release/examples/journal_probe" generate "$journal" "$turns"
   sha256sum "$journal"
 done
 
 for run in 1 2 3; do
-  revisions=(dd259c8 7e5f186)
+  revisions=("$baseline" "$candidate")
   if [ "$run" -eq 2 ]; then
-    revisions=(7e5f186 dd259c8)
+    revisions=("$candidate" "$baseline")
   fi
   for turns in 10000 50000; do
     journal="$probe_dir/$turns.jsonl"
@@ -87,8 +117,7 @@ for run in 1 2 3; do
 done
 sha256sum "$probe_dir/10000.jsonl" "$probe_dir/50000.jsonl"
 
-for revision in dd259c8 7e5f186; do
-  rm "$probe_dir/$revision/$probe_example"
+for revision in "$baseline" "$candidate"; do
   git worktree remove "$probe_dir/$revision"
 done
 rm "$probe_dir/10000.jsonl" "$probe_dir/50000.jsonl"

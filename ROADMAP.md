@@ -18,6 +18,12 @@ remain usable without a provider, an app server, or an evaluator.
   identical 50,005- and 250,005-event fixtures. It records restart, status,
   cursor and full-read latency, peak memory, and journal size.
   See the [measurements and reproduction steps](crates/app-server/JOURNAL_PROBE.md).
+- Incremental app-server event reads select the requested suffix in the
+  built-in stores before cloning events. The
+  [cursor follow-up](crates/app-server/JOURNAL_PROBE.md#cursor-read-follow-up)
+  repeats the release probe with the same journals and verifies the RPC
+  results. Tests cover multi-thread filtering, cursor bounds, and replay
+  after torn-tail repair.
 - The fixed exact-content and Rust behavior suites run offline. The Teto
   compatibility workflow checks paired release and hold for exact-content
   evidence. It also checks Rust behavior case verdicts and byte-identical scores
