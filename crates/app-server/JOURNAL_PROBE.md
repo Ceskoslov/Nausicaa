@@ -65,11 +65,36 @@ response buffer. The probe measures recent-cursor polling on one thread.
 Thread existence can still require scanning the in-memory journal. Status and
 full reads still load the thread's history.
 
+## Turn status and full-response follow-up
+
+On 2026-12-11, the same driver and fixture digests were used to compare
+`3013b0e` with `5959204` on WSL2 with rustc 1.98.0. The candidate combines
+target-turn projection in the built-in stores with direct serialization of
+`thread/events` into the buffered line response. The table reports medians
+from three processes per revision and fixture. The final candidate was run
+after the baseline and the status-only candidate rather than interleaved with
+them.
+
+| Events | Runtime | Restart (ms) | Status (ms) | Cursor (ms) | Full read (ms) | Peak RSS (MiB) |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 50,005 | baseline | 43.51 | 5.51 | 0.05 | 244.96 | 221.7 |
+| 50,005 | candidate | 41.92 | 0.20 | 0.01 | 14.21 | 61.6 |
+| 250,005 | baseline | 209.65 | 83.29 | 0.04 | 985.89 | 1,081.5 |
+| 250,005 | candidate | 212.31 | 2.94 | 0.01 | 128.37 | 273.5 |
+
+The intermediate status-only revision, `5388ccc`, reported 0.23 ms and
+3.26 ms for the respective status calls. Each run verified the same cursor
+and full-read counts and the same resumable status. Both journal digests were
+unchanged. Status still scans in-memory events, JSONL replay still retains
+history, and a full read still clones the thread and includes the caller's
+response buffer in the probe's peak RSS.
+
 ## Reproduce
 
 From the repository root, use the same driver source for both revisions.
 The benchmark writes only synthetic data in a temporary directory. Set the
 revision pair below to `dd259c8` and `7e5f186` to repeat the original comparison.
+Use `3013b0e` and `5959204` to compare the status and full-response changes.
 
 ```bash
 set -euo pipefail

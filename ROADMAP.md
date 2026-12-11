@@ -24,6 +24,12 @@ remain usable without a provider, an app server, or an evaluator.
   repeats the release probe with the same journals and verifies the RPC
   results. Tests cover multi-thread filtering, cursor bounds, and replay
   after torn-tail repair.
+- Journal-backed status reads clone only the target turn in the built-in
+  stores, and line-oriented event responses serialize directly to the writer.
+  The [status and full-response follow-up](crates/app-server/JOURNAL_PROBE.md#turn-status-and-full-response-follow-up)
+  verifies the same RPC results and journal digests. At 250,005 events, median
+  status fell from 83.29 ms to 2.94 ms, median full read from 985.89 ms to
+  128.37 ms, and peak RSS from 1,081.5 MiB to 273.5 MiB on the fixture.
 - The fixed exact-content and Rust behavior suites run offline. The Teto
   compatibility workflow checks paired release and hold for exact-content
   evidence. It also checks Rust behavior case verdicts and byte-identical scores
