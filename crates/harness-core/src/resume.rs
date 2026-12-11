@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::{CallId, EventEnvelope, ReceiptStatus, RuntimeEvent, StopReason, TurnId};
 
 pub(crate) const RESUME_VERSION: u32 = 1;
+pub(crate) const NOT_LATEST_TURN: &str = "target is not the latest complete turn history";
 
 pub(crate) struct ModelBoundary {
     pub(crate) next_iteration: usize,
@@ -35,7 +36,7 @@ pub(crate) fn model_boundary(
         .ok_or("thread has no turn")?;
     let active = &events[start..];
     if active.iter().any(|e| e.turn_id.as_ref() != Some(turn_id)) {
-        return Err("target is not the latest complete turn history");
+        return Err(NOT_LATEST_TURN);
     }
     let [
         _,

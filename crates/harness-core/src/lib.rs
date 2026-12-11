@@ -49,7 +49,7 @@ pub use retry::{ModelRetryPolicy, RetryTimer};
 pub use runtime::{
     AgentRuntime, JournalTurnState, JournalTurnStatus, RuntimeConfig, RuntimeError, TurnOutcome,
 };
-pub use store::{EventStore, JsonlEventStore, MemoryEventStore, StoreError};
+pub use store::{EventStore, JsonlEventStore, MemoryEventStore, StoreError, TurnEventSnapshot};
 pub use tool::{
     RegistryError, Tool, ToolDefinition, ToolError, ToolExecutionContext, ToolOutput, ToolRegistry,
 };

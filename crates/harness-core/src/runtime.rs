@@ -18,10 +18,11 @@ use crate::model::{
 use crate::policy::{CapabilityProjection, PolicyContext, ToolPolicy, project_capabilities};
 use crate::protocol::{ReceiptStatus, ToolCall, ToolReceipt, TranscriptMessage};
 use crate::recovery::{RecoveryReport, recover_thread};
-use crate::resume::{ModelBoundary, RESUME_VERSION, model_boundary};
+use crate::resume::{ModelBoundary, NOT_LATEST_TURN, RESUME_VERSION, model_boundary};
 use crate::retry::{ModelRetryPolicy, RetryTimer, wait_for_retry};
 use crate::store::{
-    ActiveThread, EventStore, StoreError, ThreadGuards, is_thread_start, read_jsonl_thread,
+    ActiveThread, EventStore, StoreError, ThreadGuards, TurnEventSnapshot, is_thread_start,
+    read_jsonl_thread,
 };
 use crate::tool::{ToolExecutionContext, ToolRegistry};
 
@@ -80,26 +81,22 @@ impl JournalTurnStatus {
         turn_id: &TurnId,
     ) -> Result<Option<Self>, RuntimeError> {
         let events = read_jsonl_thread(path.as_ref(), thread_id)?;
-        ensure_journal_thread(&events, thread_id)?;
-        Ok(Self::classify(&events, turn_id, false, || {
-            model_boundary(&events, turn_id)
-        }))
+        let snapshot = TurnEventSnapshot::from_thread(&events, turn_id)
+            .ok_or_else(|| RuntimeError::UnknownThread(thread_id.clone()))?;
+        Ok(Self::classify(&snapshot, turn_id, false, None))
     }
 
     fn classify(
-        events: &[EventEnvelope],
+        snapshot: &TurnEventSnapshot,
         turn_id: &TurnId,
         running: bool,
-        boundary: impl FnOnce() -> Result<ModelBoundary, &'static str>,
+        restriction: Option<&'static str>,
     ) -> Option<Self> {
         let mut started = false;
         let mut terminal = None;
         let mut pending = BTreeSet::new();
         let mut unknown = BTreeSet::new();
-        for envelope in events
-            .iter()
-            .filter(|e| e.turn_id.as_ref() == Some(turn_id))
-        {
+        for envelope in &snapshot.events {
             match &envelope.event {
                 RuntimeEvent::TurnStarted => started = true,
                 RuntimeEvent::ToolExecutionStarted { prepared } => {
@@ -135,7 +132,12 @@ impl JournalTurnStatus {
             if running {
                 return JournalTurnState::Running;
             }
-            match boundary() {
+            let boundary = match (restriction, snapshot.latest_start) {
+                (Some(reason), _) => Err(reason),
+                (None, Some(start)) => model_boundary(&snapshot.events[start..], turn_id),
+                (None, None) => Err(NOT_LATEST_TURN),
+            };
+            match boundary {
                 Ok(boundary) => JournalTurnState::Resumable {
                     next_model_iteration: boundary.next_iteration,
                 },
@@ -370,15 +372,18 @@ impl AgentRuntime {
         thread_id: &ThreadId,
         turn_id: &TurnId,
     ) -> Result<Option<JournalTurnStatus>, RuntimeError> {
-        let (events, running) = self.thread_guards().snapshot(thread_id, |owner| {
-            (self.events(thread_id), owner == Some(turn_id))
+        let (snapshot, running) = self.thread_guards().snapshot(thread_id, |owner| {
+            (
+                self.store.load_turn_snapshot(thread_id, turn_id),
+                owner == Some(turn_id),
+            )
         })?;
-        let events = events?;
+        let snapshot = snapshot?.ok_or_else(|| RuntimeError::UnknownThread(thread_id.clone()))?;
         Ok(JournalTurnStatus::classify(
-            &events,
+            &snapshot,
             turn_id,
             running,
-            || self.continuation_boundary(&events, turn_id),
+            self.resume_runtime_restriction(),
         ))
     }
 

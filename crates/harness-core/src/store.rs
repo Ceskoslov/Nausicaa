@@ -36,6 +36,19 @@ pub trait EventStore: Send + Sync {
 
     fn load_thread(&self, thread_id: &ThreadId) -> Result<Vec<EventEnvelope>, StoreError>;
 
+    /// Read a turn and its position in the thread from one consistent snapshot.
+    /// Return `None` if the thread has no `ThreadStarted` event.
+    fn load_turn_snapshot(
+        &self,
+        thread_id: &ThreadId,
+        turn_id: &TurnId,
+    ) -> Result<Option<TurnEventSnapshot>, StoreError> {
+        Ok(TurnEventSnapshot::from_thread(
+            &self.load_thread(thread_id)?,
+            turn_id,
+        ))
+    }
+
     /// From one snapshot, return events with sequence strictly greater than
     /// the cursor, in the same order as `load_thread`.
     /// Return `None` if the full history lacks a `ThreadStarted` event.
@@ -57,6 +70,39 @@ pub trait EventStore: Send + Sync {
     /// Custom stores may return a shared guard set or coordinate externally.
     fn thread_guards(&self) -> Option<&ThreadGuards> {
         None
+    }
+}
+
+/// The requested turn's events and its relationship to the thread's latest boundary.
+#[derive(Debug)]
+pub struct TurnEventSnapshot {
+    pub(crate) events: Vec<EventEnvelope>,
+    pub(crate) latest_start: Option<usize>,
+}
+
+impl TurnEventSnapshot {
+    /// Project the events of one thread in the same order as `EventStore::load_thread`.
+    pub fn from_thread<'a>(
+        events: impl IntoIterator<Item = &'a EventEnvelope>,
+        turn_id: &TurnId,
+    ) -> Option<Self> {
+        let mut started = false;
+        let mut turn = Self {
+            events: Vec::new(),
+            latest_start: None,
+        };
+        for event in events {
+            started |= is_thread_start(event);
+            if event.turn_id.as_ref() != Some(turn_id) {
+                turn.latest_start = None;
+                continue;
+            }
+            if matches!(event.event, RuntimeEvent::TurnStarted) {
+                turn.latest_start = Some(turn.events.len());
+            }
+            turn.events.push(event.clone());
+        }
+        started.then_some(turn)
     }
 }
 
@@ -176,6 +222,15 @@ impl EventStore for MemoryEventStore {
             thread_id,
             after_sequence,
         ))
+    }
+
+    fn load_turn_snapshot(
+        &self,
+        thread_id: &ThreadId,
+        turn_id: &TurnId,
+    ) -> Result<Option<TurnEventSnapshot>, StoreError> {
+        let state = self.state.lock().map_err(|_| StoreError::Poisoned)?;
+        Ok(project_turn(&state.events, thread_id, turn_id))
     }
 }
 
@@ -350,6 +405,26 @@ impl EventStore for JsonlEventStore {
             after_sequence,
         ))
     }
+
+    fn load_turn_snapshot(
+        &self,
+        thread_id: &ThreadId,
+        turn_id: &TurnId,
+    ) -> Result<Option<TurnEventSnapshot>, StoreError> {
+        let state = self.state.lock().map_err(|_| StoreError::Poisoned)?;
+        Ok(project_turn(&state.events, thread_id, turn_id))
+    }
+}
+
+fn project_turn(
+    events: &[EventEnvelope],
+    thread_id: &ThreadId,
+    turn_id: &TurnId,
+) -> Option<TurnEventSnapshot> {
+    TurnEventSnapshot::from_thread(
+        events.iter().filter(|event| &event.thread_id == thread_id),
+        turn_id,
+    )
 }
 
 fn load_sorted_thread_after(

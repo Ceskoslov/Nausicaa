@@ -704,6 +704,68 @@ impl Drop for ResumeJournal {
 }
 
 #[test]
+fn journal_status_preserves_the_latest_boundary_across_interleaved_events() {
+    use agent_harness_core::{JournalTurnState, JournalTurnStatus};
+
+    let journal = ResumeJournal::new();
+    let store = Arc::new(journal.open());
+    let path = store.path().to_owned();
+    let runtime = runtime(
+        Arc::new(ScriptedModel::new([])),
+        store.clone(),
+        CapabilityPolicy::deny_by_default(),
+        Arc::default(),
+    );
+    let thread = runtime.start_thread().unwrap();
+    let other_thread = runtime.start_thread().unwrap();
+    let turn = TurnId::new();
+    for event in [
+        RuntimeEvent::TurnStarted,
+        RuntimeEvent::UserMessage {
+            content: "paused".into(),
+        },
+        RuntimeEvent::TurnResumable {
+            version: 1,
+            max_model_iterations: 8,
+        },
+    ] {
+        store
+            .append(thread.clone(), Some(turn.clone()), event)
+            .unwrap();
+        store
+            .append(other_thread.clone(), None, RuntimeEvent::ThreadStarted)
+            .unwrap();
+    }
+    let status = || runtime.turn_status(&thread, &turn).unwrap().unwrap();
+    assert_eq!(
+        status().state,
+        JournalTurnState::Resumable {
+            next_model_iteration: 0,
+        }
+    );
+    store
+        .append(
+            thread.clone(),
+            Some(TurnId::new()),
+            RuntimeEvent::TurnStarted,
+        )
+        .unwrap();
+    let expected = status();
+    assert_eq!(
+        expected.state,
+        JournalTurnState::RecoveryRequired {
+            reason: "target is not the latest complete turn history".into(),
+        }
+    );
+    drop(runtime);
+    drop(store);
+    assert_eq!(
+        JournalTurnStatus::inspect_jsonl(&path, &thread, &turn).unwrap(),
+        Some(expected)
+    );
+}
+
+#[test]
 fn resume_reopens_model_request_without_duplicating_input() {
     use agent_harness_core::CancellationToken;
 

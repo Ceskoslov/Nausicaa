@@ -149,6 +149,15 @@ that suffix. Thread existence still needs a scan for the start record.
 snapshot, so existing custom store implementations can continue to use it.
 The JSON-RPC contract and on-disk records require no migration.
 
+For journal-backed `turn/status`, the built-in stores project the requested
+turn under the store lock. They scan the event vector and clone only that
+turn's records. The projection also records whether the latest thread suffix
+belongs entirely to the requested turn, so interleaved records cannot make an
+older turn appear eligible for continuation. The runtime still checks the
+thread guard when reading status and rechecks the full journal when resuming.
+`EventStore::load_turn_snapshot` defaults to projecting `load_thread` for
+custom stores. The RPC response and persisted events use their existing format.
+
 ### Ohmu publication restart check
 
 The [Linux integration job](.github/workflows/ohmu-recovery.yml) uses the
