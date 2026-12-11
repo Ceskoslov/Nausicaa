@@ -7,6 +7,7 @@ import os
 import subprocess
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Thread
 
 
@@ -164,9 +165,33 @@ def check_scores(args, annotations):
     score("unreadable-score", unreadable, annotations, "UTF8_REQUIRED")
 
 
+def check_journal_replay(inspector, journal):
+    original = journal.read_bytes()
+    events = [json.loads(line) for line in original.splitlines()]
+    turn, = [event for event in events if event["event"]["type"] == "turn_started"]
+    terminal = events[-1]
+    require(terminal["event"]["type"] == "turn_completed", terminal)
+    require(terminal["turn_id"] == turn["turn_id"], terminal)
+
+    with TemporaryDirectory(prefix="ohmu-journal-replay-") as workspace:
+        directory = Path(workspace) / ".agent-harness"
+        directory.mkdir()
+        (directory / "events.jsonl").symlink_to(journal)
+        output = subprocess.check_output([
+            inspector, "status", turn["thread_id"], turn["turn_id"], "--workspace", workspace,
+        ], timeout=20)
+    require(json.loads(output) == {
+        "thread_id": turn["thread_id"],
+        "turn_id": turn["turn_id"],
+        "state": {"status": "completed", "content": terminal["event"]["content"]},
+        "unknown_call_ids": [],
+    }, f"unexpected journal status for {journal}: {output!r}")
+    require(journal.read_bytes() == original, f"journal changed during replay: {journal}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("ohmu", "binary", "teto", "output"):
+    for name in ("ohmu", "binary", "teto", "journal-inspector", "output"):
         parser.add_argument("--" + name, type=lambda value: Path(value).resolve(), required=True)
     args = parser.parse_args()
     args.output.mkdir()
@@ -202,6 +227,9 @@ def main():
         require(report["accepted"] is accepted, report)
         if not accepted:
             require("quote does not match" in report["reason"], report)
+        check_journal_replay(args.journal_inspector, journal)
+    check_journal_replay(args.journal_inspector, args.output / "aborted/query-0000.jsonl")
+    print("Replayed four pinned-Ohmu journals without modifying their bytes.", flush=True)
     check_scores(args, annotations)
 
 

@@ -30,8 +30,10 @@ remain usable without a provider, an app server, or an evaluator.
   from saved artifacts. Rust behavior scores are diagnostic.
 - Ohmu has a separate candidate compatibility job and owns publication
   reconciliation. The evidence workflow scores a pinned Ohmu producer against
-  versioned annotations. These checks exercise the integration without adding
-  dependencies to the runtime.
+  versioned annotations. It also reads the pinned producer's journals with the
+  candidate's TUI status command and verifies their bytes and completed turn
+  results. These checks exercise the integration without adding dependencies
+  to the runtime.
 - The [Ohmu publication restart check](ARCHITECTURE.md#ohmu-publication-restart-check)
   kills a worker after durable execution-start, before the publish effect and
   again after a committed publication. The restarted runtime preserves unknown

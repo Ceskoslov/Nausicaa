@@ -128,8 +128,10 @@ jobs:
             teto/.venv/bin/python --version
           } > "$evidence/versions.txt"
           (cd ohmu && cargo +1.98.0 build --locked --offline -p ohmu-cli)
+          cargo +1.98.0 build --locked --offline -p agent-harness-tui
           python3 .github/scripts/check_ohmu_evidence.py --ohmu ohmu \
             --binary ohmu/target/debug/ohmu --teto teto/.venv/bin/teto \
+            --journal-inspector target/debug/agent-harness-tui \
             --output "$evidence/fixture"
       - name: Archive evidence and score reports
         if: always()

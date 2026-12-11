@@ -165,6 +165,12 @@ JSON value and full reads still take an owned snapshot of the thread.
 
 ### Ohmu publication restart check
 
+The [Ohmu evidence job](.github/workflows/teto.yml) builds the pinned producer
+with its existing Nausicaa Git revision, then opens four saved journals with
+the candidate TUI's read-only status command. The three fixture cases and the
+completed case retained by an aborted evaluation must have their original
+completed result, no unknown calls, and identical journal bytes after inspection.
+
 The [Linux integration job](.github/workflows/ohmu-recovery.yml) uses the
 current Nausicaa checkout with Ohmu pinned to `9df7166`. For each interruption
 point, a scripted model requests an approved `ohmu_apply` and the parent
