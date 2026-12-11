@@ -2,14 +2,15 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::io::{BufRead, Write};
+use std::io::{BufRead, BufWriter, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::thread;
 
 use agent_harness_core::{
-    AgentRuntime, CancellationToken, JournalTurnState, RuntimeError, ThreadId, TurnId,
+    AgentRuntime, CancellationToken, EventEnvelope, JournalTurnState, RuntimeError, ThreadId,
+    TurnId,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -44,7 +45,7 @@ pub enum ServerError {
     Output(String),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 struct RpcError {
     code: i64,
     message: String,
@@ -73,6 +74,42 @@ impl RpcError {
     }
 }
 
+#[derive(Serialize)]
+#[serde(untagged)]
+enum RpcResult {
+    Json(Value),
+    Events(Vec<EventEnvelope>),
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum RpcBody {
+    Success { result: RpcResult },
+    Failure { error: RpcError },
+}
+
+#[derive(Serialize)]
+struct RpcResponse {
+    jsonrpc: &'static str,
+    id: Value,
+    #[serde(flatten)]
+    body: RpcBody,
+}
+
+impl RpcResponse {
+    fn new(id: Value, result: Result<RpcResult, RpcError>) -> Self {
+        let body = match result {
+            Ok(result) => RpcBody::Success { result },
+            Err(error) => RpcBody::Failure { error },
+        };
+        Self {
+            jsonrpc: "2.0",
+            id,
+            body,
+        }
+    }
+}
+
 pub struct AppServer {
     runtime: Arc<AgentRuntime>,
     turns: Arc<Mutex<BTreeMap<TurnId, TurnControl>>>,
@@ -90,56 +127,55 @@ impl AppServer {
     /// Handles one JSON-RPC value. Notifications (requests without `id`) are
     /// executed but return `None`.
     pub fn handle_value(&self, request: Value) -> Option<Value> {
-        let id = request.get("id").cloned();
-        let response = self.dispatch(&request);
-        id.map(|id| match response {
-            Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-            Err(error) => json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "error": { "code": error.code, "message": error.message }
-            }),
-        })
+        let response = self.respond(request)?;
+        Some(serde_json::to_value(&response).unwrap_or_else(|error| {
+            json!({
+                "jsonrpc": "2.0", "id": response.id,
+                "error": { "code": -32603, "message": error.to_string() }
+            })
+        }))
     }
 
-    pub fn serve<R, W>(&self, reader: R, mut writer: W) -> Result<(), ServerError>
+    fn respond(&self, request: Value) -> Option<RpcResponse> {
+        let id = request.get("id").cloned();
+        let result = self.dispatch(&request);
+        id.map(|id| RpcResponse::new(id, result))
+    }
+
+    pub fn serve<R, W>(&self, reader: R, writer: W) -> Result<(), ServerError>
     where
         R: BufRead,
         W: Write,
     {
+        let mut writer = BufWriter::new(writer);
         for line in reader.lines() {
             let line = line.map_err(|error| ServerError::Input(error.to_string()))?;
             if line.trim().is_empty() {
                 continue;
             }
-            let request = match serde_json::from_str::<Value>(&line) {
-                Ok(request) => request,
-                Err(error) => {
-                    let response = json!({
-                        "jsonrpc": "2.0",
-                        "id": Value::Null,
-                        "error": { "code": -32700, "message": error.to_string() }
-                    });
-                    writeln!(writer, "{response}")
-                        .map_err(|error| ServerError::Output(error.to_string()))?;
-                    writer
-                        .flush()
-                        .map_err(|error| ServerError::Output(error.to_string()))?;
-                    continue;
-                }
+            let response = match serde_json::from_str::<Value>(&line) {
+                Ok(request) => self.respond(request),
+                Err(error) => Some(RpcResponse::new(
+                    Value::Null,
+                    Err(RpcError {
+                        code: -32700,
+                        message: error.to_string(),
+                    }),
+                )),
             };
-            if let Some(response) = self.handle_value(request) {
-                writeln!(writer, "{response}")
+            if let Some(response) = response {
+                serde_json::to_writer(&mut writer, &response)
                     .map_err(|error| ServerError::Output(error.to_string()))?;
                 writer
-                    .flush()
+                    .write_all(b"\n")
+                    .and_then(|()| writer.flush())
                     .map_err(|error| ServerError::Output(error.to_string()))?;
             }
         }
         Ok(())
     }
 
-    fn dispatch(&self, request: &Value) -> Result<Value, RpcError> {
+    fn dispatch(&self, request: &Value) -> Result<RpcResult, RpcError> {
         if request.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
             return Err(RpcError::invalid_request("jsonrpc must be `2.0`"));
         }
@@ -161,7 +197,16 @@ impl AppServer {
                     None => self.runtime.events(&thread_id),
                 }
                 .map_err(runtime_error)?;
-                serde_json::to_value(events).map_err(|error| RpcError::internal(error.to_string()))
+                // Match the JSON value path's number range before writing the
+                // response so a legacy out-of-range timestamp yields an RPC error.
+                if let Some(event) = events
+                    .iter()
+                    .find(|event| event.at_unix_ms > u64::MAX.into())
+                {
+                    serde_json::to_value(event.at_unix_ms)
+                        .map_err(|error| RpcError::internal(error.to_string()))?;
+                }
+                return Ok(RpcResult::Events(events));
             }
             "thread/recover" => {
                 let thread_id = thread_param(params)?;
@@ -179,12 +224,12 @@ impl AppServer {
                         .turn_status(&thread_id, &turn_id)
                         .map_err(runtime_error)?
                         .ok_or_else(|| RpcError::invalid_params("turn does not exist"))?;
-                    return Ok(json!({
+                    return Ok(RpcResult::Json(json!({
                         "thread_id": thread_id,
                         "turn_id": turn_id,
                         "state": status.state,
                         "unknown_call_ids": status.unknown_call_ids,
-                    }));
+                    })));
                 }
                 let turns = self
                     .turns
@@ -219,6 +264,7 @@ impl AppServer {
                 message: format!("method `{method}` was not found"),
             }),
         }
+        .map(RpcResult::Json)
     }
 
     fn start_turn(&self, params: &Value) -> Result<Value, RpcError> {
@@ -415,6 +461,49 @@ mod tests {
         let input = format!("{}\n", request(1, method, params));
         server.serve(input.as_bytes(), &mut output).unwrap();
         serde_json::from_slice(&output).unwrap()
+    }
+
+    #[test]
+    fn journal_event_responses_match_between_value_and_line_protocols() {
+        let runtime = Arc::new(AgentRuntime::new(
+            Arc::new(TextModel),
+            Arc::new(MemoryEventStore::new()),
+            Arc::new(LayeredContextCompiler::new()),
+            ToolRegistry::new(),
+            Arc::new(CapabilityPolicy::deny_by_default()),
+        ));
+        let thread = runtime.start_thread().unwrap();
+        block_on(runtime.run_turn(&thread, "input on\ntwo lines")).unwrap();
+        let server = AppServer::new(runtime);
+        let requests = [
+            request(1, "thread/events", json!({"thread_id": thread})),
+            request(
+                2,
+                "thread/events",
+                json!({"thread_id": thread, "after_sequence": 0}),
+            ),
+            request(3, "thread/events", json!({"thread_id": "missing"})),
+        ];
+        let input = format!(
+            "{}\n{}\n{}\n{}\n",
+            requests[0],
+            json!({"jsonrpc": "2.0", "method": "thread/events", "params": {"thread_id": thread}}),
+            requests[1],
+            requests[2],
+        );
+        let mut output = Vec::new();
+        server.serve(input.as_bytes(), &mut output).unwrap();
+        let lines: Vec<Value> = output
+            .lines()
+            .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+            .collect();
+        assert_eq!(
+            lines,
+            requests.map(|request| server.handle_value(request).unwrap())
+        );
+        assert_eq!(lines[0]["result"][0]["sequence"], 0);
+        assert_eq!(lines[1]["result"][0]["sequence"], 1);
+        assert!(lines[2]["error"].is_object());
     }
 
     struct GatedModel(AtomicBool);

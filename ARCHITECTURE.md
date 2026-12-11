@@ -158,6 +158,11 @@ thread guard when reading status and rechecks the full journal when resuming.
 `EventStore::load_turn_snapshot` defaults to projecting `load_thread` for
 custom stores. The RPC response and persisted events use their existing format.
 
+The line-oriented app server serializes the event vector directly into the
+buffered response writer. This avoids allocating an intermediate JSON value tree
+for `thread/events`. The in-process `AppServer::handle_value` API still returns a
+JSON value and full reads still take an owned snapshot of the thread.
+
 ### Ohmu publication restart check
 
 The [Linux integration job](.github/workflows/ohmu-recovery.yml) uses the
