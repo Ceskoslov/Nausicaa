@@ -89,7 +89,39 @@ unchanged. Status still scans in-memory events, JSONL replay still retains
 history, and a full read still clones the thread and includes the caller's
 response buffer in the probe's peak RSS.
 
-## Reproduce
+## Read-only TUI inspection follow-up
+
+On 2026-12-21, release TUI binaries from `69fcaad` and `cc0dd5e` inspected
+the same latest resumable turn on both synthetic journals. The run used WSL2
+and rustc 1.98.0. Each result is the median of five fresh processes, with
+alternating revision order and the input warmed before each process. GNU Time
+reports wall time at 10 ms resolution and whole-process peak RSS.
+
+| Events | Runtime | Wall time (ms) | Peak RSS (MiB) |
+| ---: | --- | ---: | ---: |
+| 50,005 | baseline | 50 | 24.0 |
+| 50,005 | candidate | 30 | 3.0 |
+| 250,005 | baseline | 260 | 109.4 |
+| 250,005 | candidate | 150 | 2.9 |
+
+The status JSON matched byte for byte, and journal digests matched before and
+after inspection. The candidate still parses every record for validation.
+This measurement covers offline inspection of a small target turn. Writer
+replay and RPC timings are measured separately above.
+
+To repeat, build `cargo build --release --offline -p agent-harness-tui` in an
+isolated worktree for each revision. Generate the fixtures as shown below and
+place each one at `.agent-harness/events.jsonl` inside a separate temporary
+workspace. Warm the file before each run and pass that workspace to both
+binaries.
+
+```bash
+/usr/bin/time -f 'wall %e s, peak RSS %M KiB' \
+  "$tui" status thread_synthetic_history turn_paused_at_model_boundary \
+  --workspace "$workspace"
+```
+
+## Reproduce the app-server measurements
 
 From the repository root, use the same driver source for both revisions.
 The benchmark writes only synthetic data in a temporary directory. Set the

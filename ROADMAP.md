@@ -1,67 +1,49 @@
 # Nausicaa roadmap
 
 Nausicaa is an embeddable runtime for hosts that need tool authority, durable
-execution receipts, and explicit recovery. The core and the default facade
-remain usable without a provider, an app server, or an evaluator.
+receipts, and explicit recovery. The default facade has no optional features.
 
-## Verified baseline
+## Baseline as of 2026-12-21
 
-- The core projects tools through policy, binds approval to the prepared
-  action, and persists execution-start and receipts. Journal replay preserves
-  unknown outcomes. The app server exposes read-only turn status and explicit
-  model-boundary continuation.
-- The TUI exposes saved thread and turn status without starting a session.
-  The restart test reopens terminal history, an eligible model boundary, and
-  executions with missing or unknown receipts. Inspection starts no model or
-  tools and leaves the JSONL bytes intact, including an incomplete final record.
-- The release-build journal growth probe compares baseline and candidate with
-  identical 50,005- and 250,005-event fixtures. It records restart, status,
-  cursor and full-read latency, peak memory, and journal size.
-  See the [measurements and reproduction steps](crates/app-server/JOURNAL_PROBE.md).
-- Incremental app-server event reads select the requested suffix in the
-  built-in stores before cloning events. The
-  [cursor follow-up](crates/app-server/JOURNAL_PROBE.md#cursor-read-follow-up)
-  repeats the release probe with the same journals and verifies the RPC
-  results. Tests cover multi-thread filtering, cursor bounds, and replay
-  after torn-tail repair.
-- Journal-backed status reads clone only the target turn in the built-in
-  stores, and line-oriented event responses serialize directly to the writer.
-  The [status and full-response follow-up](crates/app-server/JOURNAL_PROBE.md#turn-status-and-full-response-follow-up)
-  verifies the same RPC results and journal digests. At 250,005 events, median
-  status fell from 83.29 ms to 2.94 ms, median full read from 985.89 ms to
-  128.37 ms, and peak RSS from 1,081.5 MiB to 273.5 MiB on the fixture.
-- The fixed exact-content and Rust behavior suites run offline. The Teto
-  compatibility workflow checks paired release and hold for exact-content
-  evidence. It also checks Rust behavior case verdicts and byte-identical scores
-  from saved artifacts. Rust behavior scores are diagnostic.
-- Ohmu has a separate candidate compatibility job and owns publication
-  reconciliation. The evidence workflow scores a pinned Ohmu producer against
-  versioned annotations. It also reads the pinned producer's journals with the
-  candidate's TUI status command and verifies their bytes and completed turn
-  results. These checks exercise the integration without adding dependencies
-  to the runtime.
-- The [Ohmu publication restart check](ARCHITECTURE.md#ohmu-publication-restart-check)
-  kills a worker after durable execution-start, before the publish effect and
-  again after a committed publication. The restarted runtime preserves unknown
-  receipts, and Ohmu resolves the committed operation by ID. Recovery runs no
-  model or tools.
+- Policy projection, exact-action approval, and durable execution receipts
+  govern tool calls. Explicit recovery preserves unknown outcomes and model
+  continuation checks a recorded boundary. Ohmu reconciles publication by its
+  own operation ID. [Architecture](ARCHITECTURE.md#durable-state-and-recovery)
+- Offline TUI inspection validates the journal while retaining the requested
+  turn. On the 250,005-event fixture, median peak RSS went from 109.4 MiB to
+  2.9 MiB, with identical status JSON and unchanged journal bytes.
+  App-server cursor, status, and full-read improvements have separate
+  measurements. [Journal probe](crates/app-server/JOURNAL_PROBE.md)
+- Offline compatibility CI checks paired release and hold with Teto, scores
+  Rust behavior as diagnostic evidence, and replays the pinned Ohmu producer's
+  journals. [Evaluation guide](crates/eval/README.md) ·
+  [Compatibility workflow](.github/workflows/teto.yml)
 
-See [architecture](ARCHITECTURE.md), the [evaluation guide](crates/eval/README.md),
-and the [compatibility workflow](.github/workflows/teto.yml). The prior roadmap
-with its acceptance history is available with `git show ba6ead8:ROADMAP.md`.
+## Next · Measure the limits of journal reads
 
-## Work with a host or evaluator
+Extend the offline probe with a deterministic mixed-thread fixture containing
+both short and long turns. Measure writer reopen, offline inspection of an
+old and a latest turn, and app-server status, cursor, and full reads. Report
+time and peak RSS per operation and show how results change with target-turn
+size. Retain fixture parameters and digests and compare outputs and journal
+bytes across revisions. Keep the single-thread fixture as a reference. Use the
+results and a named host's latency or memory limit to select any storage change.
 
-| Trigger | Owner and acceptance |
+## Work that needs a host or evaluator
+
+| Trigger | Acceptance |
 | --- | --- |
-| A host workload identifies a journal size or latency limit | Reproduce the workload with the same inputs on baseline and candidate before choosing an index or retention feature. Include legacy replay and interrupted-write tests if the storage format changes. |
-| Another host names an operation that survives its worker | The execution backend owns the durable operation ID and reconciliation. Apply the Ohmu restart check's two interruption points and require an authoritative result or a visible unknown outcome without another execution. |
-| A host needs budgeted continuation across restart | The host supplies durable budget state. Verify restored accounting with fault injection before expanding v1 continuation. Keep old logs readable and document reader upgrade order before emitting new event types. |
-| A release decision needs evidence from a live model | Nausicaa owns runtime evidence. Pin the deployment, token counter, fixture, and environment. Record coverage, false completion, usage, cost, and latency on held-out cases. Teto owns scoring and calibrated thresholds when saved evidence is sufficient. |
-| An Ohmu release requires a runtime change | Ohmu owns its Git pin. Verify a single source per runtime crate, the candidate workflow, and replay of the previous supported journals before updating the pin. |
+| A host reports a journal size, memory, or latency limit | Reproduce the workload across baseline and candidate and measure against the host's limit. A storage format change must preserve legacy replay and survive interrupted writes. |
+| A host needs budgeted continuation after restart | The host provides durable accounting. Inject interruption at reservation and settlement boundaries and verify the restored budget before extending continuation. Document reader upgrade order for new events. |
+| A backend has an operation that survives its worker | The backend owns durable operation identity and reconciliation. Interrupt before and after the effect and require an authoritative result or a visible unknown outcome, with no second execution. |
+| A release needs live-model evidence | Pin deployment, token counter, fixture, and environment. Nausicaa records runtime evidence for coverage, false completion, usage, cost, and latency. Teto owns scoring and threshold calibration. |
+| Ohmu needs a runtime update | Ohmu owns the dependency pin. Check single-source dependencies, run its candidate workflow, and replay journals from the previous supported producer before updating. |
 
-Use saved artifacts and revision digests for evaluator integration. Introduce a
-transport only when a named consumer needs asynchronous delivery and can verify
-idempotency and artifact access. Evaluation verdicts carry no tool or publication
-authority. Keep core, JSONL, and minimum-toolchain checks independent of those
-integrations.
+Use saved artifacts and revision digests at evaluation boundaries. A named
+consumer and demonstrated idempotency and authorized artifact access are
+prerequisites for adding a transport. Evaluation verdicts carry no tool or
+publication authority. Keep the core, JSONL, and minimum-toolchain checks
+independent of integrations.
+
+[Ohmu plan](https://github.com/Ceskoslov/Ohmu/blob/main/docs/PLAN.md) ·
+[Teto roadmap](https://github.com/Ceskoslov/Teto/blob/master/ROADMAP.md).
