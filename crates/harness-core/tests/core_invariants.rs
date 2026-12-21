@@ -766,6 +766,73 @@ fn journal_status_preserves_the_latest_boundary_across_interleaved_events() {
 }
 
 #[test]
+fn offline_status_preserves_stable_sequence_order_in_legacy_journals() {
+    use agent_harness_core::{EventEnvelope, JournalTurnState, JournalTurnStatus};
+
+    let journal = ResumeJournal::new();
+    let path = journal.0.join("events.jsonl");
+    let thread = ThreadId::new();
+    let turn = TurnId::new();
+    let other = TurnId::new();
+    let records = [
+        (
+            3,
+            Some(turn.clone()),
+            RuntimeEvent::TurnResumable {
+                version: 1,
+                max_model_iterations: 8,
+            },
+        ),
+        (0, None, RuntimeEvent::ThreadStarted),
+        (1, Some(other), RuntimeEvent::TurnStarted),
+        (1, Some(turn.clone()), RuntimeEvent::TurnStarted),
+        (
+            2,
+            Some(turn.clone()),
+            RuntimeEvent::UserMessage {
+                content: "paused".into(),
+            },
+        ),
+    ];
+    for (order, resumable) in [([0, 1, 2, 3, 4], true), ([0, 1, 3, 2, 4], false)] {
+        let bytes = order
+            .map(|index| {
+                let (sequence, turn_id, event) = &records[index];
+                serde_json::to_string(&EventEnvelope {
+                    id: format!("legacy-{index}").into(),
+                    sequence: *sequence,
+                    at_unix_ms: 0,
+                    thread_id: thread.clone(),
+                    turn_id: turn_id.clone(),
+                    event: event.clone(),
+                })
+                .unwrap()
+            })
+            .join("\n")
+            + "\n";
+        std::fs::write(&path, &bytes).unwrap();
+        let offline = JournalTurnStatus::inspect_jsonl(&path, &thread, &turn)
+            .unwrap()
+            .unwrap();
+        let runtime = runtime(
+            Arc::new(ScriptedModel::new([])),
+            Arc::new(journal.open()),
+            CapabilityPolicy::deny_by_default(),
+            Arc::default(),
+        );
+        assert_eq!(
+            runtime.turn_status(&thread, &turn).unwrap(),
+            Some(offline.clone())
+        );
+        assert_eq!(
+            matches!(offline.state, JournalTurnState::Resumable { .. }),
+            resumable
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), bytes);
+    }
+}
+
+#[test]
 fn resume_reopens_model_request_without_duplicating_input() {
     use agent_harness_core::CancellationToken;
 

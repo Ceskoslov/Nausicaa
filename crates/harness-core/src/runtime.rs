@@ -22,7 +22,7 @@ use crate::resume::{ModelBoundary, NOT_LATEST_TURN, RESUME_VERSION, model_bounda
 use crate::retry::{ModelRetryPolicy, RetryTimer, wait_for_retry};
 use crate::store::{
     ActiveThread, EventStore, StoreError, ThreadGuards, TurnEventSnapshot, is_thread_start,
-    read_jsonl_thread,
+    read_jsonl_turn,
 };
 use crate::tool::{ToolExecutionContext, ToolRegistry};
 
@@ -80,8 +80,7 @@ impl JournalTurnStatus {
         thread_id: &ThreadId,
         turn_id: &TurnId,
     ) -> Result<Option<Self>, RuntimeError> {
-        let events = read_jsonl_thread(path.as_ref(), thread_id)?;
-        let snapshot = TurnEventSnapshot::from_thread(&events, turn_id)
+        let snapshot = read_jsonl_turn(path.as_ref(), thread_id, turn_id)?
             .ok_or_else(|| RuntimeError::UnknownThread(thread_id.clone()))?;
         Ok(Self::classify(&snapshot, turn_id, false, None))
     }

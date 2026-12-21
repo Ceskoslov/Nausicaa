@@ -270,7 +270,10 @@ command uses the same journal status classifier without constructing a runtime.
 It opens the existing JSONL file read-only and takes the same ownership lock
 as a writer on Linux and macOS. The reader shares the writer's parser, including
 sequence ordering, rejection of corrupt records, and replay of the complete
-prefix before an incomplete final value. Only the writer archives and repairs
+prefix before an incomplete final value. Inspection validates every record and
+retains the requested turn and its position relative to the other events in the
+thread. Equal sequence numbers retain file order. Memory for retained events
+scales with the target turn. Only the writer archives and repairs
 the tail. Status reports journal eligibility; the app server still checks
 runtime restrictions and ownership when it receives an explicit continuation.
 

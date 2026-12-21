@@ -277,12 +277,13 @@ impl JsonlEventStore {
             .map_err(io_error)?;
         let mut log = lock_log(file, &path)?;
         let file = &mut log.file;
-        let ParsedJournal {
-            events,
+        let mut events = Vec::new();
+        let JournalTail {
             valid_bytes,
             torn_tail,
             needs_newline,
-        } = parse_journal(file)?;
+        } = scan_journal(file, |_, event| events.push(event))?;
+        events.sort_by_key(|event| event.sequence);
 
         // Only an unterminated, syntactically incomplete final record is
         // repairable. Preserve it durably before modifying the original log.
@@ -449,17 +450,42 @@ pub(crate) fn is_thread_start(event: &EventEnvelope) -> bool {
     matches!(event.event, RuntimeEvent::ThreadStarted)
 }
 
-/// Read an existing log under the same ownership lock as a writer.
-pub(crate) fn read_jsonl_thread(
+/// Project a turn from an existing log under the same ownership lock as a writer.
+pub(crate) fn read_jsonl_turn(
     path: &Path,
     thread_id: &ThreadId,
-) -> Result<Vec<EventEnvelope>, StoreError> {
+    turn_id: &TurnId,
+) -> Result<Option<TurnEventSnapshot>, StoreError> {
     let log = lock_log(File::open(path).map_err(io_error)?, path)?;
-    Ok(parse_journal(&log.file)?
-        .events
-        .into_iter()
-        .filter(|event| &event.thread_id == thread_id)
-        .collect())
+    let mut thread_started = false;
+    let mut turn_events = Vec::new();
+    let mut latest_other = None;
+    scan_journal(&log.file, |line, event| {
+        if &event.thread_id != thread_id {
+            return;
+        }
+        thread_started |= is_thread_start(&event);
+        // Replay sorts stably by sequence. The line breaks ties on old logs.
+        let position = (event.sequence, line);
+        if event.turn_id.as_ref() == Some(turn_id) {
+            turn_events.push((position, event));
+        } else {
+            latest_other = latest_other.max(Some(position));
+        }
+    })?;
+    if !thread_started {
+        return Ok(None);
+    }
+    turn_events.sort_unstable_by_key(|(position, _)| *position);
+    // A turn start is eligible only if the rest of the thread belongs to it.
+    let latest_start = turn_events.iter().rposition(|(position, event)| {
+        matches!(event.event, RuntimeEvent::TurnStarted)
+            && latest_other.is_none_or(|other| *position > other)
+    });
+    Ok(Some(TurnEventSnapshot {
+        events: turn_events.into_iter().map(|(_, event)| event).collect(),
+        latest_start,
+    }))
 }
 
 fn lock_log(file: File, _path: &Path) -> Result<JsonlFile, StoreError> {
@@ -474,15 +500,16 @@ fn lock_log(file: File, _path: &Path) -> Result<JsonlFile, StoreError> {
     Ok(JsonlFile { file })
 }
 
-struct ParsedJournal {
-    events: Vec<EventEnvelope>,
+struct JournalTail {
     valid_bytes: u64,
     torn_tail: Option<Vec<u8>>,
     needs_newline: bool,
 }
 
-fn parse_journal(file: &File) -> Result<ParsedJournal, StoreError> {
-    let mut events = Vec::new();
+fn scan_journal(
+    file: &File,
+    mut visit: impl FnMut(usize, EventEnvelope),
+) -> Result<JournalTail, StoreError> {
     let mut reader = BufReader::new(file);
     let mut line = Vec::new();
     let mut line_number = 0;
@@ -499,7 +526,7 @@ fn parse_journal(file: &File) -> Result<ParsedJournal, StoreError> {
         let terminated = line.ends_with(b"\n");
         if !line.iter().all(u8::is_ascii_whitespace) {
             match serde_json::from_slice::<EventEnvelope>(&line) {
-                Ok(event) => events.push(event),
+                Ok(event) => visit(line_number, event),
                 Err(error) if !terminated && error.is_eof() => {
                     torn_tail = Some(line);
                     break;
@@ -515,9 +542,7 @@ fn parse_journal(file: &File) -> Result<ParsedJournal, StoreError> {
         valid_bytes += count as u64;
         needs_newline = !terminated;
     }
-    events.sort_by_key(|event| event.sequence);
-    Ok(ParsedJournal {
-        events,
+    Ok(JournalTail {
         valid_bytes,
         torn_tail,
         needs_newline,
