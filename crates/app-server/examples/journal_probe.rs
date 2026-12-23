@@ -114,11 +114,7 @@ fn measure(
     Ok((durations[REQUESTS / 2 - 1] + durations[REQUESTS / 2]) / 2.0)
 }
 
-fn probe(path: &Path, events: u64) -> Result<(), Box<dyn Error>> {
-    let size = fs::metadata(path)?.len();
-    let start = Instant::now();
-    let store = JsonlEventStore::open(path)?;
-    let restart = start.elapsed().as_secs_f64() * 1000.0;
+fn server(store: JsonlEventStore) -> AppServer {
     let runtime = Arc::new(AgentRuntime::new(
         Arc::new(UnusedModel),
         Arc::new(store),
@@ -126,7 +122,45 @@ fn probe(path: &Path, events: u64) -> Result<(), Box<dyn Error>> {
         ToolRegistry::new(),
         Arc::new(CapabilityPolicy::deny_by_default()),
     ));
-    let server = AppServer::new(runtime);
+    AppServer::new(runtime)
+}
+
+// One operation per process so a full response cannot inflate another RSS sample.
+fn sample(path: &Path, operation: &str, target: &str) -> Result<(), Box<dyn Error>> {
+    if !path.is_file() {
+        return Err("missing journal".into());
+    }
+    let start = Instant::now();
+    let store = JsonlEventStore::open(path)?;
+    if operation == "reopen" {
+        eprintln!("{}", start.elapsed().as_nanos());
+        return Ok(());
+    }
+    let (method, params) = match operation {
+        "status" => (
+            "turn/status",
+            json!({"thread_id": THREAD, "turn_id": target}),
+        ),
+        "cursor" => (
+            "thread/events",
+            json!({"thread_id": THREAD, "after_sequence": target.parse::<u64>()?}),
+        ),
+        "full" => ("thread/events", json!({"thread_id": THREAD})),
+        _ => return Err("unknown sample operation".into()),
+    };
+    let mut response = Vec::new();
+    let ms = measure(&server(store), method, params, &mut response)?;
+    eprintln!("{}", (ms * 1e6).round() as u128);
+    std::io::stdout().write_all(&response)?;
+    Ok(())
+}
+
+fn probe(path: &Path, events: u64) -> Result<(), Box<dyn Error>> {
+    let size = fs::metadata(path)?.len();
+    let start = Instant::now();
+    let store = JsonlEventStore::open(path)?;
+    let restart = start.elapsed().as_secs_f64() * 1000.0;
+    let server = server(store);
     let mut response = Vec::new();
     let status = measure(
         &server,
@@ -174,6 +208,9 @@ fn probe(path: &Path, events: u64) -> Result<(), Box<dyn Error>> {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
+    if args.len() == 4 && args[0] == "sample" {
+        return sample(Path::new(&args[1]), &args[2], &args[3]);
+    }
     let [mode, path, historical_turns] = args.as_slice() else {
         return Err(
             "usage: journal_probe <generate|probe> <journal-path> <historical-turns>".into(),
