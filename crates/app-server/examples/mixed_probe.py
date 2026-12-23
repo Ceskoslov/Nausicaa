@@ -63,7 +63,7 @@ def compare(root, builds, name, seed):
         latest, count, last = "turn_paused_at_model_boundary", TURNS * 5 + 5, TURNS * 5 + 4
     else:
         mixed(seed, journal, name == "long")
-        latest, count, last = f"turn_history_{LATEST:08}", TURNS // 4 * 5, 4 + LATEST * 5 + 4
+        latest, count, last = f"turn_history_{LATEST:08}", 1 + TURNS // 4 * 5, 4 + LATEST * 5 + 4
     original = digest(journal)
     print(name, journal.stat().st_size, original)
     old = "turn_history_00000000"
