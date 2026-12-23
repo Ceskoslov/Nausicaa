@@ -3,7 +3,7 @@
 Nausicaa is an embeddable runtime for hosts that need tool authority, durable
 receipts, and explicit recovery. The default facade has no optional features.
 
-## Baseline as of 2026-12-21
+## Baseline as of 2026-12-23
 
 - Policy projection, exact-action approval, and durable execution receipts
   govern tool calls. Explicit recovery preserves unknown outcomes and model
@@ -18,16 +18,12 @@ receipts, and explicit recovery. The default facade has no optional features.
   Rust behavior as diagnostic evidence, and replays the pinned Ohmu producer's
   journals. [Evaluation guide](crates/eval/README.md) ·
   [Compatibility workflow](.github/workflows/teto.yml)
-
-## Next · Measure the limits of journal reads
-
-Extend the offline probe with a deterministic mixed-thread fixture containing
-both short and long turns. Measure writer reopen, offline inspection of an
-old and a latest turn, and app-server status, cursor, and full reads. Report
-time and peak RSS per operation and show how results change with target-turn
-size. Retain fixture parameters and digests and compare outputs and journal
-bytes across revisions. Keep the single-thread fixture as a reference. Use the
-results and a named host's latency or memory limit to select any storage change.
+- The [mixed-thread benchmark](crates/app-server/JOURNAL_PROBE.md#mixed-thread-comparison)
+  covers writer reopen, old and latest offline inspection and status,
+  cursor and full reads against a single-thread reference. At fixed journal
+  size, moving two 4 MiB inputs into the selected thread raised full-read
+  peak RSS from 43.77 to 60.39 MiB. Outputs matched across revisions and
+  journal bytes were unchanged. Storage changes await a named host limit.
 
 ## Work that needs a host or evaluator
 

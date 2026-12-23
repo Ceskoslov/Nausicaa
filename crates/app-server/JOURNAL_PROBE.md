@@ -180,3 +180,89 @@ done
 rm "$probe_dir/10000.jsonl" "$probe_dir/50000.jsonl"
 rmdir "$probe_dir"
 ```
+
+## Mixed-thread comparison
+
+On 2026-12-23, WSL2 and rustc 1.98.0, release builds of `69fcaad` and
+`7044507` ran the probe from `1c04164`. The pair spans the streaming
+offline inspection change. Each cell reports median milliseconds and
+peak MiB across three fresh processes per revision, reversing order on
+the second trial. Reading the SHA-256 before each process warms the
+journal. GNU Time measures whole-process RSS including replay and
+response buffers. Reopen times only store open. Offline times include
+GNU Time and TUI startup. RPC timings exclude reopen and use the median
+of 20 requests after one warmup per process.
+
+The single-thread reference has 10,000 completed turns and a paused turn.
+The mixed fixtures start four threads, then distribute 10,000 completed
+five-event turns round-robin (50,004 events). The first thread's old and
+latest turns are indices 0 and 9,996. Long replaces their user messages
+with 4 MiB of ASCII x each. Short puts those payloads at 1 and 9,997
+instead. This varies bytes at fixed event count. Cursor returns the last
+20 target-thread events. Full returns 12,501 mixed or 50,005 single.
+Both include the latest input, so response sizes also vary.
+
+| Fixture | Operation | Baseline ms / MiB | Candidate ms / MiB |
+| --- | --- | ---: | ---: |
+| single | reopen | 39.7334 / 23.88 | 41.0234 / 23.75 |
+| single | offline old | 47.7449 / 24.00 | 28.5599 / 2.75 |
+| single | offline latest | 47.1454 / 23.88 | 30.6341 / 2.75 |
+| single | status old | 0.2399 / 24.00 | 0.2263 / 24.00 |
+| single | status latest | 0.2159 / 24.00 | 0.2057 / 24.12 |
+| single | cursor | 0.0055 / 24.00 | 0.0056 / 23.88 |
+| single | full | 12.9653 / 60.88 | 13.2322 / 60.75 |
+| short | reopen | 50.8236 / 35.88 | 52.5004 / 35.75 |
+| short | offline old | 59.8778 / 35.88 | 40.9231 / 10.75 |
+| short | offline latest | 60.5284 / 35.88 | 41.2529 / 10.75 |
+| short | status old | 0.1355 / 35.75 | 0.1351 / 35.88 |
+| short | status latest | 0.1325 / 35.75 | 0.1377 / 35.88 |
+| short | cursor | 0.0057 / 35.88 | 0.0057 / 35.88 |
+| short | full | 3.7455 / 43.70 | 3.6851 / 43.77 |
+| long | reopen | 48.5655 / 35.75 | 50.3383 / 35.88 |
+| long | offline old | 60.1883 / 36.04 | 40.5294 / 14.88 |
+| long | offline latest | 73.1842 / 35.92 | 40.6449 / 10.88 |
+| long | status old | 0.2425 / 36.02 | 0.2449 / 36.02 |
+| long | status latest | 0.2497 / 36.02 | 0.2421 / 36.14 |
+| long | cursor | 1.4063 / 44.02 | 1.4225 / 44.02 |
+| long | full | 7.4558 / 60.40 | 7.3488 / 60.39 |
+
+For the candidate, moving both large inputs into the selected thread
+raised old-turn offline peak RSS by 4.13 MiB. Latest-turn RSS barely
+changed. Both scans still parse large records even for short targets.
+The cursor reached 1.42 ms with a 4 MiB input in its window. Full read
+time roughly doubled and peak RSS rose by 16.62 MiB. A fixed event
+count alone cannot bound response bytes. These warm synthetic runs
+establish no host limit or storage migration requirement.
+
+All response SHA-256 values matched across trials and revisions for
+each case. Journal digests stayed unchanged. Fixture bytes and SHA-256
+follow in run order.
+
+```text
+single 11939887 069286be0d839ad046b0530641db96d3b0565f8fbe693ffbfc3eda3780fc065b
+short  20140433 240c00e1f11e2747afe60da3e31a13bd3f67cc8d0dd4ff1efd2ea6cdfd91514f
+long   20140433 b8d7cf1dd96277c92a65a5542b6c753157d11dc8a656cd172f5960ba89c0a663
+```
+
+From the repository root with Python 3.11+, GNU Time and cached Cargo
+dependencies, build isolated trees and run the comparison. Output includes
+response hashes and baseline then candidate ms and MiB. The temporary
+build directory can be discarded after inspection.
+
+```bash
+set -euo pipefail
+work=$(mktemp -d)
+probe=crates/app-server/examples/journal_probe.rs
+for rev in 69fcaad 7044507; do
+  mkdir "$work/$rev"
+  git archive "$rev" | tar -x -C "$work/$rev"
+  git show "1c04164:$probe" > "$work/$rev/$probe"
+  (
+    cd "$work/$rev"
+    cargo build --release --offline -p agent-harness-app-server --example journal_probe
+    cargo build --release --offline -p agent-harness-tui
+  )
+done
+git show 1c04164:crates/app-server/examples/mixed_probe.py > "$work/compare.py"
+python3 "$work/compare.py" "$work/69fcaad/target/release" "$work/7044507/target/release"
+```
